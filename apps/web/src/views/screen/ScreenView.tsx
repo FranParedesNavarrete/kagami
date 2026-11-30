@@ -1,3 +1,4 @@
+import { JITTER_TARGET_MAX_MS } from "@kagami/shared";
 import { CircleAlert, Maximize } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DebugOverlay } from "../../components/DebugOverlay.js";
@@ -16,12 +17,18 @@ import {
 } from "../../lib/autoHideControls.js";
 import { formatTime } from "../../lib/format.js";
 import { enterFullscreen } from "../../lib/fullscreen.js";
+import {
+	type JitterApplyResult,
+	applyJitterTarget,
+} from "../../lib/jitterBuffer.js";
 import { type MediaErrorKind, mediaErrorKind } from "../../lib/mediaError.js";
+import { StallDetector } from "../../lib/stallWatch.js";
 import {
 	type PeerSession,
 	RTC_CONFIG,
 	createPeerSession,
 	iceCandidateToMessage,
+	sdpSessionId,
 } from "../../lib/webrtc.js";
 import { getInboundVideoStats } from "../../lib/webrtcStats.js";
 
@@ -31,21 +38,27 @@ function mediaErrorKey(kind: MediaErrorKind): I18nKey {
 
 const DEBUG = new URLSearchParams(location.search).get("debug") === "1";
 
-// La tele real se congelo justo al pasar de resolucion baja a alta a
-// mitad de stream (ver docs/webrtc-quality.md): estos umbrales son la
-// red de seguridad para cuando vuelva a pasar, no una prueba de que no
-// volvera a pasar. "Vivo" = connectionState connected pero framesDecoded
-// dejo de avanzar — eso es un decodificador atascado, no una red caida.
+// Dos redes de seguridad distintas, no confundirlas:
 //
-// LIMITACION CONOCIDA, sin verificar: un restart-ice renegocia la
-// conexion, pero si lo que esta atascado es el decodificador de la
-// propia tele (no la red ni el peer connection), reiniciar el ICE puede
-// no arreglar nada — el problema no es de conectividad. Sin probar
-// contra un cuelgue real todavia; si el restart-ice no rescata el caso
-// real, lo unico garantizado es que STALL_GIVEUP_MS igualmente saca de
-// la imagen congelada y vuelve a un codigo nuevo.
-const STALL_RESTART_MS = 5_000;
-const STALL_GIVEUP_MS = 15_000;
+//  - Decodificador atascado (lib/stallWatch.ts): la tele real se congelo
+//    justo al pasar de resolucion baja a alta a mitad de stream (ver
+//    docs/webrtc-quality.md) — llegan bytes y no salen frames. Pide un
+//    "restart-ice" al emisor, que es la RECONSTRUCCION completa del peer
+//    connection (reinicia la cadena de decodificacion de la tele), y si
+//    tampoco basta, se rinde. LIMITACION CONOCIDA, sin verificar contra un
+//    cuelgue real: si lo atascado es el decodificador y no la red,
+//    reconstruir el peer connection puede no arreglar nada; lo unico
+//    garantizado es que el giveup saca de la imagen congelada.
+//
+//  - Red caida (connectionState "disconnected"/"failed"): NO se pide
+//    reconstruccion. El emisor es quien ofrece y quien hace el ICE restart
+//    real sobre el MISMO peer connection (SenderView + lib/iceRecovery.ts);
+//    aqui se acepta esa re-oferta sobre la conexion existente (case
+//    "offer"), se avisa en pantalla pasados NET_TROUBLE_MS y solo se
+//    abandona la sala si pasan NET_GIVEUP_MS sin recuperarse — la misma
+//    ventana de gracia que el server da a la señalizacion.
+const NET_TROUBLE_MS = 3_000;
+const NET_GIVEUP_MS = 60_000;
 
 type ScreenState =
 	| { phase: "connecting" }
@@ -69,6 +82,7 @@ function senderUrl(code: string): string {
 export function ScreenView() {
 	const { status, send, subscribe } = useSignaling();
 	const { t } = useI18n();
+	const [netTrouble, setNetTrouble] = useState(false);
 	const [state, setState] = useState<ScreenState>({ phase: "connecting" });
 	const [debugInfo, setDebugInfo] = useState<Record<string, string>>({});
 	const [aspectMode, setAspectMode] = useState<AspectMode>("auto");
@@ -77,6 +91,22 @@ export function ScreenView() {
 	const sessionRef = useRef<PeerSession | null>(null);
 	const statsIntervalRef = useRef<number | null>(null);
 	const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+	// Id de sesion SDP del emisor al que esta atado el peer connection
+	// actual (ver sdpSessionId): decide si una oferta es re-oferta o nueva.
+	const remoteSdpIdRef = useRef<string | null>(null);
+	const netTroubleTimerRef = useRef<number | null>(null);
+	const netGiveUpTimerRef = useRef<number | null>(null);
+	// El emisor manda el buffer de jitter que quiere ("movie mode") antes
+	// que la oferta, asi que el peer connection puede no existir todavia:
+	// se guarda aqui y se aplica cuando haya receptores.
+	const jitterTargetRef = useRef(0);
+	const [jitterResult, setJitterResult] = useState<JitterApplyResult | null>(
+		null,
+	);
+	// La sala se pide al abrir el socket por primera vez y otra vez solo
+	// cuando se pierde de verdad (resume-failed): reconectar y reanudar no
+	// debe pedir un codigo nuevo.
+	const needsRoomRef = useRef(true);
 	// El switch de mensajes WS vive en un efecto que no se re-suscribe en
 	// cada render (deps abajo) — leer `state.phase` ahi dentro daria un
 	// valor obsoleto. Un ref se actualiza sin re-suscribir nada, igual que
@@ -126,7 +156,10 @@ export function ScreenView() {
 	}, [castUrl]);
 
 	useEffect(() => {
-		if (status === "open") send({ type: "create-room" });
+		if (status === "open" && needsRoomRef.current) {
+			needsRoomRef.current = false;
+			send({ type: "create-room" });
+		}
 	}, [status, send]);
 
 	// Cero scroll, siempre, en cualquier modo y tambien en la pantalla de
@@ -247,28 +280,60 @@ export function ScreenView() {
 		});
 	}, [send]);
 
-	// Vigila framesDecoded cada segundo. Si la conexion sigue "connected"
-	// pero los frames dejan de avanzar, pide un restart-ice al emisor; si
-	// eso tampoco lo saca del atasco, se rinde y vuelve a un codigo nuevo
-	// en vez de dejar una imagen congelada para siempre.
+	const clearNetWatch = useCallback(() => {
+		if (netTroubleTimerRef.current !== null)
+			clearTimeout(netTroubleTimerRef.current);
+		if (netGiveUpTimerRef.current !== null)
+			clearTimeout(netGiveUpTimerRef.current);
+		netTroubleTimerRef.current = null;
+		netGiveUpTimerRef.current = null;
+		setNetTrouble(false);
+	}, []);
+
+	// Cierra el peer connection de espejo y todo lo que cuelga de el.
+	const closePeer = useCallback(() => {
+		stopStatsWatcher();
+		clearNetWatch();
+		sessionRef.current?.pc.close();
+		sessionRef.current = null;
+		remoteSdpIdRef.current = null;
+		if (videoRef.current) videoRef.current.srcObject = null;
+	}, [stopStatsWatcher, clearNetWatch]);
+
+	// Abandona un espejo irrecuperable y vuelve a un codigo nuevo en vez de
+	// dejar una imagen congelada para siempre.
+	const giveUpMirror = useCallback(() => {
+		send({ type: "leave" });
+		closePeer();
+		setState({ phase: "stalled" });
+		window.setTimeout(() => send({ type: "create-room" }), 2_500);
+	}, [send, closePeer]);
+
+	const applyJitter = useCallback((pc: RTCPeerConnection) => {
+		setJitterResult(
+			applyJitterTarget(pc.getReceivers(), jitterTargetRef.current),
+		);
+	}, []);
+
+	// Vigila el decodificador cada segundo (lib/stallWatch.ts): bytes que
+	// llegan sin convertirse en frames. Una fuente quieta (pelicula en
+	// pausa) no manda bytes y no es un atasco. Si la conexion sigue
+	// "connected" y hay atasco, pide el restart-ice (reconstruccion) al
+	// emisor; si eso tampoco lo saca, se rinde.
 	const watchStats = useCallback(
 		(pc: RTCPeerConnection) => {
 			stopStatsWatcher();
-			let lastFrames = -1;
-			let lastProgressAt = performance.now();
-			let restarted = false;
+			const detector = new StallDetector();
 
 			statsIntervalRef.current = window.setInterval(async () => {
 				const inbound = await getInboundVideoStats(pc);
 				if (!inbound) return;
-				const now = performance.now();
-				if (inbound.framesDecoded !== lastFrames) {
-					lastFrames = inbound.framesDecoded;
-					lastProgressAt = now;
-					restarted = false;
-				}
-				const stalledMs = now - lastProgressAt;
 				const alive = pc.connectionState === "connected";
+				const { action, stalledMs } = detector.update({
+					framesDecoded: inbound.framesDecoded,
+					bytesReceived: inbound.bytesReceived,
+					nowMs: performance.now(),
+				});
 
 				if (DEBUG) {
 					setDebugInfo({
@@ -281,25 +346,117 @@ export function ScreenView() {
 							inbound.frameWidth && inbound.frameHeight
 								? `${inbound.frameWidth}x${inbound.frameHeight}`
 								: "?",
-						"stalled for": `${Math.round(stalledMs / 1000)}s`,
+						"decoder stalled for": `${Math.round(stalledMs / 1000)}s`,
+						"jitter target": `${jitterTargetRef.current} ms`,
 					});
 				}
 
-				if (alive && stalledMs > STALL_GIVEUP_MS) {
-					stopStatsWatcher();
-					send({ type: "leave" });
-					pc.close();
-					sessionRef.current = null;
-					if (videoRef.current) videoRef.current.srcObject = null;
-					setState({ phase: "stalled" });
-					window.setTimeout(() => send({ type: "create-room" }), 2_500);
-				} else if (alive && stalledMs > STALL_RESTART_MS && !restarted) {
-					restarted = true;
+				if (!alive) return;
+				if (action === "giveup") {
+					giveUpMirror();
+				} else if (action === "restart") {
 					send({ type: "restart-ice" });
 				}
 			}, 1_000);
 		},
-		[send, stopStatsWatcher],
+		[send, stopStatsWatcher, giveUpMirror],
+	);
+
+	// Conexion nueva (primera oferta, o el emisor reconstruyo su peer
+	// connection por completo).
+	const acceptOfferOnNewPeer = useCallback(
+		(sdp: RTCSessionDescriptionInit) => {
+			closePeer();
+			const pc = new RTCPeerConnection(RTC_CONFIG);
+			const session = createPeerSession(pc);
+			sessionRef.current = session;
+			remoteSdpIdRef.current = sdp.sdp ? sdpSessionId(sdp.sdp) : null;
+
+			pc.ontrack = (ev) => {
+				const video = videoRef.current;
+				if (video) {
+					video.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
+					video.play().catch(() => {});
+				}
+				if (jitterTargetRef.current > 0) applyJitter(pc);
+				setState({ phase: "sharing" });
+				watchStats(pc);
+			};
+			pc.onicecandidate = (ev) => {
+				if (ev.candidate)
+					send({
+						type: "ice",
+						candidate: iceCandidateToMessage(ev.candidate),
+					});
+			};
+			pc.onconnectionstatechange = () => {
+				if (sessionRef.current?.pc !== pc) return;
+				const st = pc.connectionState;
+				if (st === "connected") {
+					clearNetWatch();
+				} else if (st === "disconnected" || st === "failed") {
+					if (netTroubleTimerRef.current === null)
+						netTroubleTimerRef.current = window.setTimeout(
+							() => setNetTrouble(true),
+							NET_TROUBLE_MS,
+						);
+					if (netGiveUpTimerRef.current === null)
+						netGiveUpTimerRef.current = window.setTimeout(
+							giveUpMirror,
+							NET_GIVEUP_MS,
+						);
+				}
+			};
+
+			session
+				.setRemoteDescription(sdp)
+				.then(() => pc.createAnswer())
+				.then(async (answer) => {
+					await pc.setLocalDescription(answer);
+					send({
+						type: "answer",
+						sdp: answer as { type: "answer"; sdp: string },
+					});
+				})
+				.catch((err) => setState({ phase: "error", message: String(err) }));
+		},
+		[closePeer, clearNetWatch, giveUpMirror, send, watchStats, applyJitter],
+	);
+
+	// Re-oferta del MISMO emisor (ICE restart tras un corte de red): se
+	// aplica sobre el peer connection que ya esta decodificando, sin tocar
+	// el <video> ni el decodificador. Si algo falla, se cae a montar una
+	// conexion nueva con esa misma oferta.
+	const handleOffer = useCallback(
+		(sdp: RTCSessionDescriptionInit) => {
+			const existing = sessionRef.current;
+			const sameSession =
+				existing !== null &&
+				existing.pc.signalingState !== "closed" &&
+				sdp.sdp !== undefined &&
+				remoteSdpIdRef.current !== null &&
+				sdpSessionId(sdp.sdp) === remoteSdpIdRef.current;
+			if (!existing || !sameSession) {
+				acceptOfferOnNewPeer(sdp);
+				return;
+			}
+			const pc = existing.pc;
+			existing
+				.setRemoteDescription(sdp)
+				.then(() => pc.createAnswer())
+				.then(async (answer) => {
+					await pc.setLocalDescription(answer);
+					send({
+						type: "answer",
+						sdp: answer as { type: "answer"; sdp: string },
+					});
+				})
+				.catch((err) => {
+					console.warn("re-offer failed, rebuilding peer connection", err);
+					acceptOfferOnNewPeer(sdp);
+				});
+		},
+		[acceptOfferOnNewPeer, send],
 	);
 
 	useEffect(
@@ -326,44 +483,9 @@ export function ScreenView() {
 						}
 						break;
 
-					case "offer": {
-						stopStatsWatcher();
-						const pc = new RTCPeerConnection(RTC_CONFIG);
-						const session = createPeerSession(pc);
-						sessionRef.current = session;
-
-						pc.ontrack = (ev) => {
-							const video = videoRef.current;
-							if (video) {
-								video.srcObject = ev.streams[0] ?? new MediaStream([ev.track]);
-								video.play().catch(() => {});
-							}
-							setState({ phase: "sharing" });
-							watchStats(pc);
-						};
-						pc.onicecandidate = (ev) => {
-							if (ev.candidate)
-								send({
-									type: "ice",
-									candidate: iceCandidateToMessage(ev.candidate),
-								});
-						};
-
-						session
-							.setRemoteDescription(msg.sdp)
-							.then(() => pc.createAnswer())
-							.then(async (answer) => {
-								await pc.setLocalDescription(answer);
-								send({
-									type: "answer",
-									sdp: answer as { type: "answer"; sdp: string },
-								});
-							})
-							.catch((err) =>
-								setState({ phase: "error", message: String(err) }),
-							);
+					case "offer":
+						handleOffer(msg.sdp);
 						break;
-					}
 
 					case "ice":
 						sessionRef.current?.addRemoteIce(msg.candidate);
@@ -377,10 +499,7 @@ export function ScreenView() {
 						// Un cast puede llegar en cualquier estado previo (recien
 						// emparejado, o cambiando de espejo a cast en la misma sala) —
 						// se cierra cualquier PeerConnection de espejo que hubiera.
-						stopStatsWatcher();
-						sessionRef.current?.pc.close();
-						sessionRef.current = null;
-						if (videoRef.current) videoRef.current.srcObject = null;
+						closePeer();
 						castErrorRef.current = null;
 						setState({
 							phase: "casting",
@@ -395,10 +514,7 @@ export function ScreenView() {
 						// pudo subir por un host distinto (HTTPS, detras de un
 						// dominio), la pantalla siempre resuelve contra su propio
 						// origen (SPECS.md §4.4 — HTTP plano, mismo server real).
-						stopStatsWatcher();
-						sessionRef.current?.pc.close();
-						sessionRef.current = null;
-						if (videoRef.current) videoRef.current.srcObject = null;
+						closePeer();
 						castErrorRef.current = null;
 						setState({
 							phase: "casting",
@@ -445,10 +561,7 @@ export function ScreenView() {
 						// lo hace a tiempo, llega "screen-alone-expired" aparte — eso si
 						// hay que atenderlo.
 						if (phaseRef.current === "casting") break;
-						stopStatsWatcher();
-						sessionRef.current?.pc.close();
-						sessionRef.current = null;
-						if (videoRef.current) videoRef.current.srcObject = null;
+						closePeer();
 						setState({ phase: "connecting" });
 						send({ type: "create-room" });
 						break;
@@ -458,25 +571,51 @@ export function ScreenView() {
 						// reconectara — esta vez la sala si murio de verdad, a
 						// diferencia de "peer-left" durante el cast (que se ignora
 						// arriba a proposito).
-						stopStatsWatcher();
-						sessionRef.current?.pc.close();
-						sessionRef.current = null;
-						if (videoRef.current) videoRef.current.srcObject = null;
+						closePeer();
 						if (castVideoRef.current) castVideoRef.current.src = "";
 						castErrorRef.current = null;
 						setState({ phase: "connecting" });
 						send({ type: "create-room" });
 						break;
 
+					case "set-jitter-target": {
+						jitterTargetRef.current = Math.min(JITTER_TARGET_MAX_MS, msg.ms);
+						const pc = sessionRef.current?.pc;
+						if (pc) applyJitter(pc);
+						break;
+					}
+
+					case "resume-failed":
+						// La señalizacion no pudo reanudar la sala (el server ya no
+						// la tiene, o no se logro volver dentro de su ventana). Igual
+						// que cuando muere la sala: a un codigo nuevo.
+						closePeer();
+						if (castVideoRef.current) castVideoRef.current.src = "";
+						castErrorRef.current = null;
+						needsRoomRef.current = true;
+						setState({ phase: "connecting" });
+						break;
+
+					// "room-resumed", "peer-disconnected" y "peer-resumed" no piden
+					// nada a la pantalla: el estado (codigo en pantalla, video,
+					// cast) vive aqui, no en el server, y el ICE restart lo inicia
+					// el emisor al enterarse (peer-resumed).
+
 					case "error":
 						setState({ phase: "error", message: msg.message });
 						break;
 				}
 			}),
-		[subscribe, send, stopStatsWatcher, watchStats],
+		[subscribe, send, closePeer, handleOffer, applyJitter],
 	);
 
-	useEffect(() => stopStatsWatcher, [stopStatsWatcher]);
+	useEffect(
+		() => () => {
+			stopStatsWatcher();
+			clearNetWatch();
+		},
+		[stopStatsWatcher, clearNetWatch],
+	);
 
 	return (
 		<div
@@ -682,8 +821,24 @@ export function ScreenView() {
 				<Maximize size="55%" />
 			</button>
 
+			{(status === "reconnecting" || netTrouble) && (
+				<p
+					data-testid="reconnecting-notice"
+					className="absolute bottom-[4%] left-1/2 -translate-x-1/2 text-[clamp(11px,1.5vw,19px)] text-amber"
+				>
+					{t("screen.reconnecting")}
+				</p>
+			)}
+
 			{DEBUG && Object.keys(debugInfo).length > 0 && (
-				<DebugOverlay title="screen" rows={debugInfo} />
+				<DebugOverlay
+					title="screen"
+					rows={{
+						...debugInfo,
+						"jitter apply": jitterResult ?? "-",
+						"ws status": status,
+					}}
+				/>
 			)}
 		</div>
 	);

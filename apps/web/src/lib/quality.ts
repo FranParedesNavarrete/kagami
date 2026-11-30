@@ -1,10 +1,13 @@
 // Escalones de BITRATE, elegibles desde la UI del emisor sin recompilar
-// ni redesplegar. Son un TECHO deseado, no un valor fijo: el emisor los
-// recorta en vivo a como mucho ~85% de availableOutgoingBitrate (ver
-// capMaxBitrate) para no mandar mas de lo que la red puede llevar de
-// verdad. Medido en real (Chrome, pantalla completa, 4.5 min, ver
-// docs/webrtc-quality.md): Chrome topa el bitrate de screenshare en
-// ~2.5 Mbps por defecto sin que sea limite de red ni de CPU.
+// ni redesplegar. Son un TECHO, no un valor fijo: lo que se envia de
+// verdad lo decide el control de congestion de libwebrtc por debajo de
+// el. Antes el emisor ademas recortaba este techo cada segundo a ~85% de
+// availableOutgoingBitrate; se quito porque esa estimacion depende de lo
+// que se esta enviando y el recorte podia espiralizar a la baja (ver
+// docs/webrtc-quality.md, ronda 5). Medido en real (Chrome, pantalla
+// completa, 4.5 min, ver docs/webrtc-quality.md): Chrome topa el bitrate
+// de screenshare en ~2.5 Mbps por defecto sin que sea limite de red ni
+// de CPU.
 //
 // La causa raiz real, medida despues, no era el bitrate sino la
 // RESOLUCION (docs/webrtc-quality.md, sesion de calidad/latencia): la
@@ -69,36 +72,25 @@ export function saveQualityPreset(preset: QualityPreset): void {
 // para llegar al mismo 1080p. degradationPreference "maintain-resolution"
 // evita que el encoder cambie de resolucion a mitad de stream
 // (docs/webrtc-quality.md): con bitrate y resolucion ya ajustados, ese
-// modo no debería costar framerate como pasaba a 2.5 Mbps/nativa.
+// modo no debería costar framerate como pasaba a 2.5 Mbps/nativa. Va
+// FIJO en todos los perfiles (tambien en "modo pelicula"): un cambio de
+// resolucion a mitad de stream congela el decodificador de la LG.
+// maxFramerate null = sin tope propio (modo escritorio, como siempre).
 export async function applyQualityToSender(
 	sender: RTCRtpSender,
-	preset: QualityPreset,
+	maxBitrate: number,
 	scaleResolutionDownBy: number,
+	maxFramerate: number | null = null,
 ): Promise<void> {
 	const params = sender.getParameters();
 	if (!params.encodings || params.encodings.length === 0)
 		params.encodings = [{}];
 	const encoding = params.encodings[0];
 	if (encoding) {
-		encoding.maxBitrate = preset.maxBitrate;
+		encoding.maxBitrate = maxBitrate;
 		encoding.scaleResolutionDownBy = scaleResolutionDownBy;
+		if (maxFramerate !== null) encoding.maxFramerate = maxFramerate;
 	}
 	params.degradationPreference = "maintain-resolution";
-	await sender.setParameters(params);
-}
-
-// Ajuste adaptativo en vivo (requisito 2 del sprint de calidad): el
-// bitrate efectivo nunca debe superar availableOutgoingBitrate. Solo
-// toca maxBitrate — resolucion y degradationPreference no se tocan
-// nunca a mitad de stream. No llama a setParameters si el valor no
-// cambia, para no generar renegociacion de mas cada segundo.
-export async function capMaxBitrate(
-	sender: RTCRtpSender,
-	capBps: number,
-): Promise<void> {
-	const params = sender.getParameters();
-	const encoding = params.encodings?.[0];
-	if (!encoding || encoding.maxBitrate === capBps) return;
-	encoding.maxBitrate = capBps;
 	await sender.setParameters(params);
 }

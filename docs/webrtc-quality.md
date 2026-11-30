@@ -111,6 +111,13 @@ abajo, no para diagnostico rutinario de calidad).
 
 ## Recuperacion automatica (nunca una imagen congelada para siempre)
 
+> **Actualizado en la ronda 5 (ver abajo):** esta seccion describe la
+> red de seguridad para un **decodificador atascado**. Los problemas de
+> **red** (`connectionState` `disconnected`/`failed`) ya NO pasan por la
+> reconstruccion completa que se describe aqui: tienen su propio camino,
+> un ICE restart real sobre el mismo peer connection. Y el criterio de
+> "atasco" ya no es solo `framesDecoded` quieto (ver 5.4).
+
 `ScreenView` vigila `framesDecoded` cada segundo mientras comparte
 (`STALL_RESTART_MS = 5000`, `STALL_GIVEUP_MS = 15000`, ambos en
 `ScreenView.tsx`):
@@ -296,6 +303,190 @@ Sin una segunda medicion en otro hardware, la recomendacion de este
 documento es **mantener 1080p por defecto** y dejar "nativa"
 seleccionable (como ya lo es) para quien quiera el maximo detalle a
 sabiendas — pero es una recomendacion, la decision es de Fran.
+
+## Ronda 5 — cortes de señal viendo peliculas: reconexion, ICE restart, sin ratchet de bitrate (SIN MEDIR EN LA TELE)
+
+> **Estado: implementado y probado en local (tests unitarios, de
+> integracion del WebSocket y e2e en Chromium contra el server real);
+> pendiente de medir en la tele.** Nada de lo que sigue esta verificado
+> contra la LG ni con Wi-Fi real: la lista de lo que hay que comprobar
+> alli esta al final de la ronda. Motivo: el usuario reporto conexion
+> lenta a veces y perdida de señal ocasional viendo peliculas (Mac → LG
+> por Wi-Fi), y la revision de codigo encontro estas causas concretas.
+
+### 5.1 La señalizacion no se reconectaba y un parpadeo mataba la sala
+
+`useSignaling` ponia "closed" y no volvia a intentarlo; el server, al
+cerrarse el socket, llamaba a `rooms.leave` y borraba la sala, asi que la
+tele daba la sesion por terminada **aunque el video P2P siguiera
+perfectamente vivo** (la señalizacion solo hace falta para negociar).
+
+Cambio (protocolo y mensajes exactos en `SPECS.md` §6.1, aditivo y
+retrocompatible):
+
+- Cliente (`apps/web/src/hooks/useSignaling.ts`): reconexion con backoff
+  exponencial (0.5 s → 5 s, con jitter), inmediata al volver `online` o la
+  pestaña a primer plano; al reconectar manda `resume-room` con el token
+  de la sala. Latido de aplicacion (`ping` cada 10 s, reconecta tras 25 s
+  sin recibir nada) porque los ping de protocolo no son visibles desde JS.
+- Server (`roomService.ts`, `ws/signaling.ts`): ventana de gracia de 60 s
+  (`PEER_GRACE_TTL_MS`) tras un corte **sin cierre limpio**, tambien para
+  el espejo y para la pantalla (que creo la sala); un cierre limpio
+  (cerrar la pestaña, `leave`) sigue matando la sala al instante. Token de
+  reanudacion por lado, hueco del emisor reservado durante la ventana, y
+  pasada la ventana el codigo no sirve a nadie.
+- `ws/heartbeat.ts`: ping de protocolo cada 20 s, termina al socket que no
+  contesto al anterior.
+
+### 5.2 Nadie reaccionaba a `disconnected`/`failed`
+
+El vigilante de `ScreenView` solo actuaba con `connectionState ===
+"connected"`. Y el unico remedio existente (`restart-ice`) hacia que el
+emisor **cerrara y reconstruyera el peer connection entero**, lo que
+reinicia la cadena de decodificacion de la tele: matar moscas a
+canonazos para un problema de red.
+
+Ahora (`lib/iceRecovery.ts`, `SenderView.tsx`, `ScreenView.tsx`):
+
+1. El emisor (que es quien ofrece) escucha `connectionstatechange`:
+   `failed` → ICE restart inmediato; `disconnected` mas de 3 s → ICE
+   restart. Es un `createOffer({iceRestart: true})` sobre el **mismo**
+   peer connection: mismas pistas, mismo DTLS, mismo `<video>`.
+2. La pantalla acepta esa re-oferta sobre su peer connection existente en
+   vez de montar uno nuevo. Distingue "re-oferta del mismo emisor" de
+   "el emisor reconstruyo todo" por el id de sesion de la linea `o=` del
+   SDP (`sdpSessionId`): libwebrtc lo mantiene fijo durante la vida de un
+   peer connection. Si aplicar la re-oferta falla, cae a una conexion
+   nueva con esa misma oferta.
+3. Reintento cada 10 s; si tras 3 ICE restarts seguidos la conexion no
+   vuelve, **ultimo recurso**: reconstruccion completa del peer
+   connection (la de siempre). Cuando la señalizacion vuelve
+   (`room-resumed`/`peer-resumed`) y la conexion sigue mal, se repite el
+   restart sin esperar (el anterior pudo perderse con el WS caido).
+4. La pantalla avisa en pantalla ("reconectando") pasados 3 s sin
+   `connected` y solo abandona la sala si pasan 60 s (la misma ventana
+   de gracia que el server).
+
+La reconstruccion completa sigue siendo la respuesta al **decodificador
+atascado** (la pantalla manda `restart-ice`, sin cambios de protocolo).
+
+### 5.3 El tope adaptativo de bitrate era un posible ratchet a la baja
+
+Cada segundo, `SenderView` recortaba `maxBitrate` a
+`min(preset, 85% de availableOutgoingBitrate)`. Pero (ronda 4) esa
+estimacion **esta acotada por lo que se esta enviando**: tras un bache
+puntual la estimacion baja, el recorte baja el techo al 85% de ella, con
+el techo bajo el emisor manda menos, la estimacion no tiene motivo para
+subir... y la recuperacion es lenta o no llega. Ademas duplicaba lo que ya
+hace el control de congestion de libwebrtc (GCC), que ve perdida y retraso
+reales, no una estimacion de segunda mano.
+
+Cambio: **se quito el recorte**. `maxBitrate` es el techo del preset (o
+el del modo pelicula) y nada mas; quien adapta por debajo es libwebrtc.
+Se conserva la lectura de `availableOutgoingBitrate` para mostrarla en
+estadisticas y para el aviso "el bitrate enviado supera al disponible"
+(solo informativo). Se elimino `capMaxBitrate` de `lib/quality.ts`.
+Alternativa descartada: recortar solo si la estimacion queda muy por
+debajo varios segundos y soltar siempre — mas codigo para reproducir peor
+lo que GCC ya hace. **Sin medir en la tele**: no se ha comprobado el
+efecto en una pelicula real por Wi-Fi; la hipotesis es de revision de
+codigo, no de una medicion.
+
+### 5.4 Falso positivo del vigilante de atasco con pantalla quieta
+
+Una captura de pantalla solo produce frames cuando el contenido cambia:
+una pelicula en pausa o un escritorio quieto pueden dejar `framesDecoded`
+parado sin que falle nada, y el vigilante pedia restart a los 5 s y mataba
+la sala a los 15 s. Investigado:
+
+- Sobre si Chrome repite frames de pantalla quieta (zero-hertz screenshare,
+  del orden de 1 fps segun contenido y version) **no hay forma de
+  afirmarlo desde el codigo de kagami** ni se ha medido aqui: no se
+  depende de ello.
+- El atasco que se quiere cazar (ronda 1: la tele se congelo al cambiar de
+  resolucion) tiene una firma distinta: **llegan bytes de video que no se
+  convierten en frames**. Una fuente quieta no manda bytes.
+
+`lib/stallWatch.ts` (`StallDetector`, probado) solo cuenta como atasco
+`framesDecoded` quieto **con ≥ 64 KB de video sin decodificar** desde el
+ultimo frame, y el cronometro de 5 s/15 s empieza cuando llegan esos bytes,
+no desde el ultimo frame (una pelicula 10 minutos en pausa seguida de un
+atasco real no se mata de golpe). Coste asumido: un emisor congelado que
+deja de enviar del todo con la conexion "connected" ya no se detecta por
+aqui (la pantalla no puede arreglarlo reiniciando nada de todos modos).
+
+**No hay e2e de pantalla quieta**: el Chromium de los e2e (flags de media
+falsos) siempre emite frames — se midio: 20 fps de `framesDecoded` — y
+fingir una captura estatica exigiria tocar el codigo propio, que
+`CODESTYLE.md` §4 prohibe. La cobertura es unitaria (`stallWatch.test.ts`).
+
+### 5.5 Modo pelicula
+
+Preset del emisor (selector "Mode" Desktop/Movie encima de "Share screen",
+recordado en `localStorage` como el resto, i18n en/es/pt). Todo en
+`lib/movieMode.ts`:
+
+| | Escritorio (como siempre) | Pelicula |
+|---|---|---|
+| `contentHint` | el elegido (`detail` por defecto) | `motion` |
+| techo de bitrate | el preset | `max(preset, 8 Mbps)` |
+| fps | 30 | 30 como techo duro (`frameRate` max + `encoding.maxFramerate`) |
+| buffer de recepcion en la tele | por defecto | `jitterBufferTarget` ≈ 400 ms en receptores de audio **y** video |
+| `degradationPreference` | `maintain-resolution` | **`maintain-resolution`** |
+
+`degradationPreference` no cambia en ningun modo: un cambio de
+resolucion a mitad de stream congela el decodificador de la LG (rondas 1
+y 4); en una pelicula es mejor perder fps que resolucion.
+
+El buffer se pide con un mensaje aditivo, `set-jitter-target` (SPECS.md
+§6.1), que se manda **antes** de la oferta; la pantalla lo guarda y lo
+aplica cuando tiene receptores (`lib/jitterBuffer.ts`). Se detecta la
+funcion (`jitterBufferTarget`, o el antiguo `playoutDelayHint` en
+segundos) y, si no existe, no se hace nada: con `?debug=1` la pantalla
+muestra el valor recibido y si se aplico. Coste: ≈ 400 ms mas de latencia
+(aceptable para ver una pelicula, no para presentar).
+
+Dos riesgos sin medir: `contentHint: "motion"` sobre una captura de
+pantalla hace que Chrome trate la pista como video de camara (otro
+control de tasa que `detail`) — es el mismo selector que ya existia, pero
+su efecto concreto a 8 Mbps en la LG no esta medido; y que el Chromium de
+webOS tenga `jitterBufferTarget`.
+
+### 5.6 Codificador visible en las estadisticas
+
+El desplegable de estadisticas del emisor muestra
+`outbound-rtp.encoderImplementation` (p. ej. `libvpx`, `VideoToolbox`,
+`ExternalEncoder`) y, si el navegador lo informa, `powerEfficientEncoder`.
+Sirve para comprobar si H.264 en el Mac sale por hardware o cae a
+software — hasta ahora solo se inferia de los fps (la matriz de arriba).
+Sin medir: no se ha corrido H.264 en el Mac con esta lectura.
+
+### Que hay que verificar en la tele real (todo pendiente de medir)
+
+1. Que al cortar el Wi-Fi unos segundos (p. ej. 5–20 s) del Mac, o de la
+   tele, la sesion **no** termine y el video se recupere solo; cuanto
+   tarda en volver la imagen y si hace falta el ICE restart o si basta la
+   reanudacion de la señalizacion.
+2. Que el navegador de webOS cierre su WebSocket con un codigo **no
+   limpio** (1006) ante un corte real; si mandara 1001/1005 el server lo
+   trataria como salida deliberada y la sala moriria como antes.
+3. Que el ICE restart real, con la tele en `failed`/`disconnected`,
+   restablezca la imagen **sin** reiniciar el decodificador (sin parpadeo
+   de resolucion ni cuelgue). Es la parte mas incierta: si la LG no digiere
+   la re-oferta, la tele cae a la conexion nueva con esa oferta.
+4. Que el tope sin recorte (5.3) no empeore ni mejore el comportamiento
+   viendo una pelicula por Wi-Fi: medir bitrate enviado,
+   `availableOutgoingBitrate`, paquetes perdidos y `qualityLimitationReason`
+   en un bache.
+5. Que una pelicula en pausa larga ya no dispare restart ni giveup (5.4),
+   y que un atasco real de decodificador siga detectandose.
+6. Modo pelicula: que `jitterBufferTarget`/`playoutDelayHint` exista en
+   el Chromium de la LG (`?debug=1` → "jitter apply"), que el audio siga
+   sincronizado con el video, y la latencia real extremo a extremo con 400 ms
+   de buffer.
+7. Que `contentHint: motion` + 8 Mbps no empeore la imagen ni introduzca
+   cambios de resolucion en la LG.
+8. `encoderImplementation` de H.264 y de VP8 en el Mac del usuario.
 
 ## Relacion con la puerta de M0
 

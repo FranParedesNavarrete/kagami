@@ -4,7 +4,6 @@ import {
 	CAST_ALLOWED_EXTENSIONS_DISPLAY,
 	CAST_FILE_ACCEPT,
 	CastUrlSchema,
-	type ServerMessage,
 	extensionFromFilename,
 } from "@kagami/shared";
 import { Mic, MicOff, MonitorUp, Upload } from "lucide-react";
@@ -17,7 +16,7 @@ import { PlaybackControls } from "../../components/PlaybackControls.js";
 import { Segmented } from "../../components/Segmented.js";
 import { StatusPill } from "../../components/StatusPill.js";
 import { UploadProgress } from "../../components/UploadProgress.js";
-import { useSignaling } from "../../hooks/useSignaling.js";
+import { type SignalingEvent, useSignaling } from "../../hooks/useSignaling.js";
 import { type I18nKey, useI18n } from "../../i18n/i18n.js";
 import {
 	ASPECT_MODES,
@@ -52,6 +51,13 @@ import {
 	saveCodecPreference,
 } from "../../lib/codec.js";
 import { formatTime } from "../../lib/format.js";
+import { IceRecoveryController } from "../../lib/iceRecovery.js";
+import {
+	type SenderProfile,
+	loadSenderProfile,
+	profileSettings,
+	saveSenderProfile,
+} from "../../lib/movieMode.js";
 import {
 	VIDEO_PAGE_SITE_NAMES,
 	detectVideoPageSite,
@@ -60,7 +66,6 @@ import {
 	QUALITY_PRESETS,
 	type QualityPreset,
 	applyQualityToSender,
-	capMaxBitrate,
 	loadQualityPreset,
 	saveQualityPreset,
 } from "../../lib/quality.js";
@@ -145,6 +150,8 @@ interface LiveStats {
 	avgQp: number | null;
 	limitationReason: string | null;
 	avgPacketDelayMs: number | null;
+	encoder: string | null;
+	encoderPowerEfficient: boolean | null;
 }
 
 const EMPTY_STATS: LiveStats = {
@@ -158,6 +165,8 @@ const EMPTY_STATS: LiveStats = {
 	avgQp: null,
 	limitationReason: null,
 	avgPacketDelayMs: null,
+	encoder: null,
+	encoderPowerEfficient: null,
 };
 
 function joinErrorKey(code: string): I18nKey {
@@ -189,6 +198,13 @@ export function SenderView({ initialCode, onExit }: Props) {
 	const [codecPref, setCodecPref] =
 		useState<CodecPreference>(loadCodecPreference);
 	const [contentHint, setContentHint] = useState<"detail" | "motion">("detail");
+	const [profile, setProfile] = useState<SenderProfile>(loadSenderProfile);
+	// El perfil (escritorio/pelicula) decide hint, techo de bitrate, fps y
+	// buffer de la tele en un unico sitio: lib/movieMode.ts.
+	const settings = profileSettings(profile, quality.maxBitrate, contentHint);
+	// La conexion P2P con la tele esta caida (no la señalizacion): se esta
+	// recuperando con un ICE restart.
+	const [linkTrouble, setLinkTrouble] = useState(false);
 	const [audioSource, setAudioSource] = useState<AudioSource>(loadAudioSource);
 	const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
 	const [audioDeviceId, setAudioDeviceId] = useState<string | null>(
@@ -219,6 +235,13 @@ export function SenderView({ initialCode, onExit }: Props) {
 	const streamRef = useRef<MediaStream | null>(null);
 	const joinedRef = useRef(false);
 	const uploadXhrRef = useRef<XMLHttpRequest | null>(null);
+	const recoveryRef = useRef<IceRecoveryController | null>(null);
+	// Ultima reconstruccion completa registrada: el controlador de recuperacion
+	// se crea dentro de startPeerConnection y necesita llamar a ESA funcion
+	// (con sus closures actuales) sin referenciarse a si misma.
+	const rebuildPeerRef = useRef<() => void>(() => {});
+
+	useEffect(() => () => recoveryRef.current?.dispose(), []);
 
 	useEffect(() => {
 		if (status === "open" && !joinedRef.current) {
@@ -438,14 +461,53 @@ export function SenderView({ initialCode, onExit }: Props) {
 		uploadXhrRef.current?.abort();
 	}, []);
 
+	// ICE restart REAL sobre el peer connection existente: candidatos nuevos,
+	// mismas pistas y mismo DTLS, asi que el decodificador de la tele no se
+	// entera (a diferencia de reconstruir el peer connection). La oferta se
+	// manda por el WS; si el WS esta caido (send devuelve false) se pierde y
+	// el IceRecoveryController la repite al volver la señalizacion o a los
+	// 10 s.
+	const restartIceOnPc = useCallback(
+		async (pc: RTCPeerConnection) => {
+			if (pc.signalingState === "closed") return;
+			const offer = await pc.createOffer({ iceRestart: true });
+			const sdp = withStereoOpus(offer.sdp ?? "");
+			await pc.setLocalDescription({ type: offer.type, sdp });
+			send({ type: "offer", sdp: { type: "offer", sdp } });
+		},
+		[send],
+	);
+
 	// startPeerConnection NO vuelve a pedir getDisplayMedia: reutiliza el
-	// stream ya capturado, tanto al empezar como en un restart-ice. Puede
+	// stream ya capturado, tanto al empezar como en una reconstruccion. Puede
 	// lanzar UnsupportedCodecError si el navegador no ofrece H.264 ni VP8.
 	const startPeerConnection = useCallback(
 		async (stream: MediaStream) => {
+			recoveryRef.current?.dispose();
+			setLinkTrouble(false);
 			const pc = new RTCPeerConnection(RTC_CONFIG);
 			const session = createPeerSession(pc);
 			sessionRef.current = session;
+
+			// Primer recurso ante un problema de red: ICE restart. La
+			// reconstruccion completa solo si varios seguidos no lo arreglan.
+			const recovery = new IceRecoveryController({
+				onRestartIce: () => {
+					restartIceOnPc(pc).catch((err) =>
+						console.warn("ICE restart failed", err),
+					);
+				},
+				onFullRebuild: () => rebuildPeerRef.current(),
+			});
+			recoveryRef.current = recovery;
+			pc.onconnectionstatechange = () => {
+				if (sessionRef.current?.pc !== pc) return;
+				recovery.onStateChange(pc.connectionState);
+				setLinkTrouble(
+					pc.connectionState === "disconnected" ||
+						pc.connectionState === "failed",
+				);
+			};
 
 			pc.onicecandidate = (ev) => {
 				if (ev.candidate)
@@ -471,8 +533,9 @@ export function SenderView({ initialCode, onExit }: Props) {
 					);
 					await applyQualityToSender(
 						transceiver.sender,
-						quality,
+						settings.maxBitrate,
 						scaleDownBy,
+						settings.maxFramerate,
 					).catch((err) => console.warn("setParameters failed", err));
 				} else {
 					const audioSender = pc.addTrack(track, stream);
@@ -498,12 +561,54 @@ export function SenderView({ initialCode, onExit }: Props) {
 				sdp: { type: "offer", sdp: stereoSdp },
 			});
 		},
-		[send, quality, codecPref, resolutionPreset],
+		[
+			send,
+			codecPref,
+			resolutionPreset,
+			settings.maxBitrate,
+			settings.maxFramerate,
+			restartIceOnPc,
+		],
 	);
+
+	// Reconstruccion completa del peer connection reutilizando el stream
+	// capturado: la pide la pantalla por un decodificador atascado
+	// ("restart-ice"), o el propio emisor como ultimo recurso. Reinicia la
+	// cadena de decodificacion de la tele — por eso NO es la primera opcion
+	// ante un corte de red.
+	const rebuildPeer = useCallback(() => {
+		const stream = streamRef.current;
+		if (!stream) return; // no compartiendo, nada que reconstruir
+		sessionRef.current?.pc.close();
+		sessionRef.current = null;
+		setStats(EMPTY_STATS);
+		startPeerConnection(stream).catch((err) =>
+			console.warn("renegotiate failed", err),
+		);
+	}, [startPeerConnection]);
+	rebuildPeerRef.current = rebuildPeer;
+
+	// La sala murio de verdad (peer-left, o la reanudacion no fue posible):
+	// un codigo usado no vuelve (SPECS.md §6). Nada de "ready", nada que
+	// sugiera que se puede seguir compartiendo aqui mismo.
+	const endSessionRemote = useCallback(() => {
+		for (const track of streamRef.current?.getTracks() ?? []) track.stop();
+		streamRef.current = null;
+		recoveryRef.current?.dispose();
+		sessionRef.current?.pc.close();
+		sessionRef.current = null;
+		setStats(EMPTY_STATS);
+		setLinkTrouble(false);
+		setState((prev) =>
+			prev.phase === "session-ended" || prev.phase === "error"
+				? prev
+				: { phase: "session-ended", reason: "screen-ended" },
+		);
+	}, []);
 
 	useEffect(
 		() =>
-			subscribe((msg: ServerMessage) => {
+			subscribe((msg: SignalingEvent) => {
 				switch (msg.type) {
 					case "room-joined":
 						setState({ phase: "ready" });
@@ -548,41 +653,39 @@ export function SenderView({ initialCode, onExit }: Props) {
 						setFileUpload({ phase: "error", message: msg.message });
 						break;
 					case "answer":
-						sessionRef.current?.setRemoteDescription(msg.sdp);
+						sessionRef.current?.setRemoteDescription(msg.sdp).catch((err) => {
+							// Respuesta suelta o repetida (p. ej. la de una oferta que ya
+							// se sustituyo): no afecta a la conexion en curso.
+							console.warn("setRemoteDescription(answer) failed", err);
+						});
+						break;
+					case "room-resumed":
+					case "peer-resumed":
+						// La señalizacion volvio (la nuestra, o la de la tele): una
+						// oferta de ICE restart enviada mientras estaba caida se
+						// perdio — si la conexion sigue mal, se repite ya.
+						recoveryRef.current?.signalingRestored();
+						break;
+					case "resume-failed":
+						endSessionRemote();
 						break;
 					case "ice":
 						sessionRef.current?.addRemoteIce(msg.candidate);
 						break;
-					case "restart-ice": {
-						const stream = streamRef.current;
-						if (!stream) break; // no compartiendo, nada que reiniciar
-						sessionRef.current?.pc.close();
-						sessionRef.current = null;
-						setStats(EMPTY_STATS);
-						startPeerConnection(stream).catch((err) =>
-							console.warn("renegotiate failed", err),
-						);
+					case "restart-ice":
+						// Lo pide la pantalla por un decodificador atascado (no por
+						// la red): reconstruccion completa, ver rebuildPeer.
+						rebuildPeer();
 						break;
-					}
 					case "peer-left":
-						// La sala ha muerto de verdad en el server (RoomService.leave
-						// la borra siempre, la inicie quien la inicie) — un codigo
-						// usado no vuelve (SPECS.md §6). Nada de "ready", nada que
-						// sugiera que se puede seguir compartiendo aqui mismo.
-						for (const track of streamRef.current?.getTracks() ?? [])
-							track.stop();
-						streamRef.current = null;
-						sessionRef.current?.pc.close();
-						sessionRef.current = null;
-						setStats(EMPTY_STATS);
-						setState({ phase: "session-ended", reason: "screen-ended" });
+						endSessionRemote();
 						break;
 					case "error":
 						setState({ phase: "error", message: t(joinErrorKey(msg.code)) });
 						break;
 				}
 			}),
-		[subscribe, t, startPeerConnection],
+		[subscribe, t, rebuildPeer, endSessionRemote],
 	);
 
 	// Diagnostico SIEMPRE medido mientras comparte (no solo con
@@ -596,9 +699,12 @@ export function SenderView({ initialCode, onExit }: Props) {
 	// (encargo de cierre) en vez de estar siempre a la vista, pero se
 	// siguen midiendo igual: no se ha borrado ni un dato.
 	//
-	// Este mismo intervalo hace el ajuste adaptativo del requisito 2: el
-	// bitrate nunca debe superar availableOutgoingBitrate. Los presets de
-	// calidad son un TECHO deseado, no un valor fijo.
+	// Aqui NO se recorta el bitrate: antes este intervalo bajaba maxBitrate
+	// a 85% de availableOutgoingBitrate cada segundo, y esa estimacion
+	// depende de lo que se esta enviando (ver docs/webrtc-quality.md,
+	// ronda 5), asi que un bache puntual podia espiralizar a la baja. El
+	// control de congestion de libwebrtc ya hace ese trabajo bajo el techo
+	// del preset.
 	useEffect(() => {
 		if (state.phase !== "sharing") return;
 		let lastBytes = 0;
@@ -666,19 +772,6 @@ export function SenderView({ initialCode, onExit }: Props) {
 			lastBytes = outbound.bytesSent;
 			lastTime = now;
 
-			const videoSender = pc
-				.getSenders()
-				.find((s) => s.track?.kind === "video");
-			if (videoSender && availableBps !== null) {
-				const cap = Math.min(
-					quality.maxBitrate,
-					Math.round(availableBps * 0.85),
-				);
-				capMaxBitrate(videoSender, cap).catch((err) =>
-					console.warn("capMaxBitrate failed", err),
-				);
-			}
-
 			setStats((prev) => ({
 				codec: codec ?? prev.codec,
 				resolution:
@@ -697,14 +790,24 @@ export function SenderView({ initialCode, onExit }: Props) {
 				limitationReason:
 					outbound.qualityLimitationReason ?? prev.limitationReason,
 				avgPacketDelayMs: avgPacketDelayMs ?? prev.avgPacketDelayMs,
+				encoder: outbound.encoderImplementation ?? prev.encoder,
+				encoderPowerEfficient:
+					outbound.powerEfficientEncoder ?? prev.encoderPowerEfficient,
 			}));
 		}, 1000);
 		return () => clearInterval(interval);
-	}, [state.phase, quality]);
+	}, [state.phase]);
 
 	async function shareScreen() {
 		try {
-			const videoConstraints: MediaTrackConstraints = { frameRate: 30 };
+			// Modo pelicula: 30 fps como TECHO duro (el cine es 24 fps). En
+			// escritorio se mantiene el `frameRate: 30` de siempre.
+			const videoConstraints: MediaTrackConstraints = {
+				frameRate:
+					settings.maxFramerate !== null
+						? { ideal: settings.maxFramerate, max: settings.maxFramerate }
+						: 30,
+			};
 			if (isSafari()) {
 				// Intento best-effort de pedir resolucion nativa Retina: Safari
 				// captura la pantalla a puntos logicos por defecto (mitad de
@@ -727,7 +830,7 @@ export function SenderView({ initialCode, onExit }: Props) {
 
 			const videoTrack = stream.getVideoTracks()[0];
 			if (!videoTrack) throw new Error("no video track in captured stream");
-			videoTrack.contentHint = contentHint;
+			videoTrack.contentHint = settings.contentHint;
 			videoTrack.onended = () => stopSharing();
 
 			const sourceFrameRate = videoTrack.getSettings().frameRate;
@@ -736,6 +839,10 @@ export function SenderView({ initialCode, onExit }: Props) {
 				sourceFps: sourceFrameRate ? Math.round(sourceFrameRate) : null,
 			});
 
+			// Antes que la oferta: la pantalla guarda el valor y lo aplica en
+			// cuanto tenga receptores. 0 = por defecto (modo escritorio, y borra
+			// el de una sesion anterior en modo pelicula).
+			send({ type: "set-jitter-target", ms: settings.jitterTargetMs });
 			await startPeerConnection(stream);
 			// La pantalla no tiene forma de saber el modo de aspecto elegido
 			// si no se lo decimos en cuanto arranca.
@@ -773,9 +880,11 @@ export function SenderView({ initialCode, onExit }: Props) {
 		// olvidado el rol/codigo de esta conexion.
 		for (const track of streamRef.current?.getTracks() ?? []) track.stop();
 		streamRef.current = null;
+		recoveryRef.current?.dispose();
 		sessionRef.current?.pc.close();
 		sessionRef.current = null;
 		setStats(EMPTY_STATS);
+		setLinkTrouble(false);
 		send({ type: "leave" });
 		setState({ phase: "session-ended", reason: "self-stopped" });
 	}
@@ -815,7 +924,7 @@ export function SenderView({ initialCode, onExit }: Props) {
 				? t("sender.audioSourceDevice")
 				: t("sender.audioSourceNone");
 	const codecLabel = codecPref === "h264" ? "H.264" : codecPref.toUpperCase();
-	const qualitySummary = `${codecLabel} · ${resolutionPreset.label} · ${quality.label} · ${audioSourceLabel}`;
+	const qualitySummary = `${profile === "movie" ? `${t("sender.profileMovie")} · ` : ""}${codecLabel} · ${resolutionPreset.label} · ${settings.maxBitrate / 1_000_000} Mbps · ${audioSourceLabel}`;
 
 	// Resumen en vivo del desplegable "Estadisticas" (encargo de
 	// rediseño, parte 7).
@@ -847,13 +956,17 @@ export function SenderView({ initialCode, onExit }: Props) {
 			<header className="flex items-center justify-between border-b border-line px-4 py-3">
 				<Lockup />
 				<div>
-					{state.phase === "sharing" && (
+					{status === "reconnecting" && (
+						<StatusPill tone="bad" label={t("sender.reconnecting")} />
+					)}
+					{status !== "reconnecting" && state.phase === "sharing" && (
 						<StatusPill
 							tone="live"
 							label={`${t("sender.liveLabel")} · ${resolutionPreset.label} · ${codecLabel}`}
 						/>
 					)}
-					{state.phase === "ready" &&
+					{status !== "reconnecting" &&
+						state.phase === "ready" &&
 						senderMode === "cast" &&
 						castStatus.url !== null &&
 						(castStatus.errorMessage ? (
@@ -861,16 +974,17 @@ export function SenderView({ initialCode, onExit }: Props) {
 						) : (
 							<StatusPill tone="live" label={t("sender.castPlayingLabel")} />
 						))}
-					{state.phase === "ready" &&
+					{status !== "reconnecting" &&
+						state.phase === "ready" &&
 						!(senderMode === "cast" && castStatus.url !== null) && (
 							<StatusPill
 								label={t("sender.roomLabel", { code: initialCode })}
 							/>
 						)}
-					{state.phase === "session-ended" && (
+					{status !== "reconnecting" && state.phase === "session-ended" && (
 						<StatusPill label={t("sender.disconnectedLabel")} />
 					)}
-					{state.phase === "error" && (
+					{status !== "reconnecting" && state.phase === "error" && (
 						<StatusPill tone="bad" label={t("sender.joinFailedLabel")} />
 					)}
 				</div>
@@ -1150,6 +1264,33 @@ export function SenderView({ initialCode, onExit }: Props) {
 								<p className="text-sm text-muted">
 									{t("sender.shareScreenHint")}
 								</p>
+								<div className="flex flex-col gap-1.5">
+									<p className="text-[10.5px] uppercase tracking-widest text-faint">
+										{t("sender.profile")}
+									</p>
+									<Segmented
+										value={profile}
+										onChange={(next) => {
+											setProfile(next);
+											saveSenderProfile(next);
+										}}
+										options={[
+											{
+												value: "desktop" as const,
+												label: t("sender.profileDesktop"),
+											},
+											{
+												value: "movie" as const,
+												label: t("sender.profileMovie"),
+											},
+										]}
+									/>
+									<p className="text-xs text-faint">
+										{profile === "movie"
+											? t("sender.profileHintMovie")
+											: t("sender.profileHintDesktop")}
+									</p>
+								</div>
 								<Button
 									variant="primary"
 									icon={<MonitorUp size={17} strokeWidth={1.9} />}
@@ -1327,28 +1468,31 @@ export function SenderView({ initialCode, onExit }: Props) {
 									)}
 								</div>
 
-								<div className="flex flex-col gap-1.5">
-									<p className="text-[10.5px] uppercase tracking-widest text-faint">
-										{t("sender.contentHint")}
-									</p>
-									<Segmented
-										value={contentHint}
-										onChange={setContentHint}
-										options={[
-											{
-												value: "detail" as const,
-												label: t("sender.contentDetail"),
-											},
-											{
-												value: "motion" as const,
-												label: t("sender.contentMotion"),
-											},
-										]}
-									/>
-									<p className="text-xs text-faint">
-										{t("sender.contentHintHint")}
-									</p>
-								</div>
+								{/* En modo pelicula el hint lo fija el perfil ("motion"). */}
+								{profile === "desktop" && (
+									<div className="flex flex-col gap-1.5">
+										<p className="text-[10.5px] uppercase tracking-widest text-faint">
+											{t("sender.contentHint")}
+										</p>
+										<Segmented
+											value={contentHint}
+											onChange={setContentHint}
+											options={[
+												{
+													value: "detail" as const,
+													label: t("sender.contentDetail"),
+												},
+												{
+													value: "motion" as const,
+													label: t("sender.contentMotion"),
+												},
+											]}
+										/>
+										<p className="text-xs text-faint">
+											{t("sender.contentHintHint")}
+										</p>
+									</div>
+								)}
 							</Disclosure>
 						)}
 
@@ -1388,6 +1532,11 @@ export function SenderView({ initialCode, onExit }: Props) {
 						{negotiatedH264 && (
 							<Alert variant="warning" title={t("sender.h264AspectWarning")} />
 						)}
+						{linkTrouble && (
+							<p data-testid="link-recovering" className="text-sm text-amber">
+								{t("sender.linkRecovering")}
+							</p>
+						)}
 						{bitrateExceedsAvailable && (
 							<p className="text-sm text-coral">
 								{t("sender.bitrateExceedsWarning")}
@@ -1424,6 +1573,13 @@ export function SenderView({ initialCode, onExit }: Props) {
 								<p>
 									<span className="text-muted">{t("sender.statsCodec")}</span>{" "}
 									{stats.codec ?? "—"}
+								</p>
+								<p data-testid="stats-encoder">
+									<span className="text-muted">{t("sender.statsEncoder")}</span>{" "}
+									{stats.encoder ?? "—"}
+									{stats.encoderPowerEfficient
+										? ` · ${t("sender.statsEncoderPowerEfficient")}`
+										: ""}
 								</p>
 								<p>
 									<span className="text-muted">
