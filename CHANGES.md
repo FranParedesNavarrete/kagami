@@ -1,6 +1,8 @@
 # Cambios
 
 ## 2026-11-30
+- **macos**: firma estable con un certificado local (`scripts/setup-signing.sh`) para que el permiso de Grabacion de pantalla sobreviva a cada build; la comprobacion del permiso ya no se fia solo de `CGPreflightScreenCaptureAccess`
+- **macos**: version 0.2.1
 - **macos**: arreglados los submenus que parpadeaban y se cerraban: el menu pasa de `MenuBarExtra` a `NSStatusItem` + `NSMenu` que se construye una vez y actualiza los items en su sitio con cada tick de estadisticas
 - **macos**: ventana «Connect» rediseñada (logo, cuatro celdas de codigo, estados conectando/error, enlace a Ajustes si falta el servidor) y Ajustes con la misma identidad de marca
 - **macos**: logo de kagami como icono de la barra de menus (imagen plantilla con variantes por estado) e icono de la app `AppIcon.icns` generado desde `favicon.svg` con `scripts/make-icon.swift`

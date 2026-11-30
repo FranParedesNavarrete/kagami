@@ -135,14 +135,22 @@ public final class SenderSession {
 			phase = SessionStateMachine.reduce(phase, .invalidServerURL)
 			return
 		}
-		// Sin permiso, SCK falla de forma opaca: se comprueba antes y se pide.
-		guard syntheticMediaSource != nil || CGPreflightScreenCaptureAccess() else {
-			CGRequestScreenCaptureAccess()
-			phase = SessionStateMachine.reduce(phase, .permissionDenied)
-			return
-		}
 		dispatch(.connectRequested(code: code))
-		runTask = Task { await self.run(code: code, url: url) }
+		let needsPermissionCheck = syntheticMediaSource == nil
+		runTask = Task {
+			// Sin permiso, SCK falla de forma opaca: se comprueba antes y se pide.
+			// CGPreflightScreenCaptureAccess puede dar falso negativo (cache de TCC
+			// desfasada tras reinstalar); SCShareableContent es la prueba real.
+			if needsPermissionCheck, !CGPreflightScreenCaptureAccess() {
+				let granted = (try? await SCShareableContent.current) != nil
+				if !granted {
+					CGRequestScreenCaptureAccess()
+					self.phase = SessionStateMachine.reduce(self.phase, .permissionDenied)
+					return
+				}
+			}
+			await self.run(code: code, url: url)
+		}
 	}
 
 	public func stop() {

@@ -28,8 +28,8 @@ open build/kagami.app
 `build-app.sh` ensambla `kagami.app` con `Info.plist` (`LSUIElement`, bundle id
 `es.kagami.mac` — **placeholder**, `NSScreenCaptureUsageDescription`, minimo macOS
 14), embebe `WebRTC.framework` (se enlaza dinamicamente, hay que llevarlo dentro
-del bundle) y firma con `codesign -s -` y un identificador fijo para que el permiso
-de Grabacion de pantalla (TCC) se asocie a un bundle estable entre compilaciones.
+del bundle) y lo firma. Si existe el certificado local de `scripts/setup-signing.sh`
+(ejecutalo una vez), firma con el; si no, cae a ad-hoc (`codesign -s -`) con un aviso.
 Sin hardened runtime (uso local). El bundle se ensambla en un directorio temporal
 y se copia a `build/` (o a `$KAGAMI_OUT_DIR`): si el repo vive en una carpeta
 sincronizada (iCloud/File Provider), el sistema pega xattr a los directorios del
@@ -44,9 +44,19 @@ p. ej. `https://kagami.example.lan`; sin esquema se asume https). Se guarda en
 Al primer "Conectar" macOS pide **Grabacion de pantalla y audio del sistema** para
 kagami (Ajustes del Sistema → Privacidad y seguridad). Tras concederlo hay que
 **reabrir la app** (macOS no aplica el permiso a un proceso que ya estaba
-arrancado). Si falta, el menu muestra el aviso y un atajo a ese panel. Al cambiar
-de firma/identificador el permiso se pierde: por eso la firma ad-hoc usa un
-identificador fijo.
+arrancado). Si falta, el menu muestra el aviso y un atajo a ese panel.
+
+**Por que hace falta `setup-signing.sh`.** TCC ata el permiso al *requisito
+designado* de la firma, no al nombre de la app. Con firma ad-hoc ese requisito es
+el cdhash del binario, distinto en cada compilacion: tras reinstalar, "kagami"
+sigue marcado en Ajustes pero el permiso no vale para el binario nuevo (visto en
+real con la 0.2.0). Firmada con el certificado local, el requisito es
+`identifier "es.kagami.mac" and certificate leaf = H"…"`, identico entre builds.
+Para limpiar una concesion antigua: `tccutil reset All es.kagami.mac`, reabrir y
+conceder de nuevo. El certificado vive en un llavero dedicado en
+`~/Library/Application Support/kagami-signing/` y no es de confianza del sistema:
+no evita el aviso de Gatekeeper de una descarga (eso requiere Developer ID y
+notarizacion).
 
 ## Uso
 
