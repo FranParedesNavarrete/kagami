@@ -14,12 +14,20 @@ public struct StreamStats: Equatable, Sendable {
 	public var fps: Double = 0
 	public var kbps: Int = 0
 	public var limitationReason: String = "none"
+	/// Cortes del audio (el buffer se vacio con audio sonando) y recortes
+	/// bruscos por exceso de acumulacion: diagnostico del audio de sistema.
+	public var audioUnderruns: Int = 0
+	public var audioTrims: Int = 0
 
 	public init() {}
 
 	public var summary: String {
 		let size = width > 0 ? "\(width)x\(height)" : "?"
-		return "\(codec) · \(encoder) · \(size) · \(Int(fps.rounded())) fps · \(kbps) kbps"
+		var line = "\(codec) · \(encoder) · \(size) · \(Int(fps.rounded())) fps · \(kbps) kbps"
+		if audioUnderruns > 0 || audioTrims > 0 {
+			line += " · audio cuts \(audioUnderruns)/\(audioTrims)"
+		}
+		return line
 	}
 }
 
@@ -72,7 +80,11 @@ public final class MediaEngine {
 	private let videoTrack: RTCVideoTrack
 	private let audioTrack: RTCAudioTrack
 
-	public init(settings: QualitySettings, canvasWidth: Int, canvasHeight: Int) {
+	/// `audioProcessing` reactiva AEC/AGC/supresion de ruido/filtro paso alto de
+	/// libwebrtc (solo para comparar en `kagami-selftest`).
+	public init(
+		settings: QualitySettings, canvasWidth: Int, canvasHeight: Int, audioProcessing: Bool = false
+	) {
 		self.settings = settings
 		self.canvasWidth = canvasWidth
 		self.canvasHeight = canvasHeight
@@ -90,11 +102,29 @@ public final class MediaEngine {
 			fps: Int32(settings.mode.framesPerSecond))
 		injector = VideoFrameInjector(source: videoSource)
 		videoTrack = factory.videoTrack(with: videoSource, trackId: "kagami-video")
-		audioTrack = factory.audioTrack(with: factory.audioSource(with: nil), trackId: "kagami-audio")
-		setSystemAudio(enabled: settings.includeSystemAudio)
+		// KAGAMI_AUDIO_PROCESSING=1 reactiva el procesado de voz (comparativas de selftest).
+		let processing = audioProcessing || ProcessInfo.processInfo.environment["KAGAMI_AUDIO_PROCESSING"] == "1"
+		audioTrack = factory.audioTrack(
+			with: factory.audioSource(with: Self.audioConstraints(processing: processing)),
+			trackId: "kagami-audio")
+		setAudio(enabled: settings.audioSource != .none)
 	}
 
-	public func setSystemAudio(enabled: Bool) {
+	// Sin constraints libwebrtc aplica AEC, AGC, supresion de ruido y filtro
+	// paso alto: pensados para voz, destrozan musica y audio de sistema
+	// (suena robotico y con bombeo). Misma razon que RAW_AUDIO_CONSTRAINTS
+	// del emisor web (docs/audio-source.md).
+	static func audioConstraints(processing: Bool) -> RTCMediaConstraints? {
+		if processing { return nil }
+		let off = kRTCMediaConstraintsValueFalse
+		return RTCMediaConstraints(
+			mandatoryConstraints: [
+				"googEchoCancellation": off, "googAutoGainControl": off,
+				"googNoiseSuppression": off, "googHighpassFilter": off,
+			], optionalConstraints: nil)
+	}
+
+	public func setAudio(enabled: Bool) {
 		audioDevice.muted = !enabled
 		audioTrack.isEnabled = enabled
 	}
@@ -196,6 +226,7 @@ public final class MirrorPeer {
 		audioInit.direction = .sendOnly
 		audioInit.streamIds = ["kagami"]
 		if let audioTransceiver = pc.addTransceiver(with: audioTrack, init: audioInit) {
+
 			let parameters = audioTransceiver.sender.parameters
 			parameters.encodings.first?.maxBitrateBps = NSNumber(value: SDPTools.audioMaxBitrate)
 			audioTransceiver.sender.parameters = parameters
@@ -301,6 +332,24 @@ public final class MirrorPeer {
 
 	public func close() {
 		pc.close()
+	}
+
+	/// Contadores crudos de la pista de audio saliente (diagnostico).
+	public func audioDebugStats() async -> String {
+		await withCheckedContinuation { continuation in
+			pc.statistics { report in
+				var parts: [String] = []
+				for (_, stat) in report.statistics where stat.type == "media-source" && (stat.values["kind"] as? String) == "audio" {
+					for (key, value) in stat.values.sorted(by: { $0.key < $1.key }) where key != "kind" && key != "trackIdentifier" { parts.append("src.\(key)=\(value)") }
+				}
+				for (_, stat) in report.statistics where stat.type == "outbound-rtp" && (stat.values["kind"] as? String) == "audio" {
+					for (key, value) in stat.values.sorted(by: { $0.key < $1.key }) {
+						if ["packetsSent", "bytesSent", "totalSamplesDuration", "totalAudioEnergy", "targetBitrate", "headerBytesSent", "totalPacketSendDelay"].contains(key) { parts.append("\(key)=\(value)") }
+					}
+				}
+				continuation.resume(returning: parts.joined(separator: " "))
+			}
+		}
 	}
 
 	public func stats() async -> StreamStats {

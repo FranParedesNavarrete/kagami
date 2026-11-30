@@ -22,6 +22,10 @@
 "TV reconnecting… · room %@" = "La tele se está reconectando… · sala %@";
 "Could not create the virtual screen: %@" = "No se pudo crear la pantalla virtual: %@";
 "Could not switch what is shared: %@" = "No se pudo cambiar lo que se comparte: %@";
+"Applying new settings… · room %@" = "Aplicando los nuevos ajustes… · sala %@";
+"Audio input “%@” is not connected." = "La entrada de audio «%@» no está conectada.";
+"Microphone access is needed to read an audio input. Allow kagami in System Settings." = "Hace falta el permiso de micrófono para leer una entrada de audio. Permite kagami en Ajustes del Sistema.";
+"Could not start the audio input: %@" = "No se pudo iniciar la entrada de audio: %@";
 
 /* Menú */
 "Open Screen Recording settings…" = "Abrir ajustes de Grabación de pantalla…";
@@ -46,7 +50,16 @@
 "Codec" = "Códec";
 "H.264 (hardware)" = "H.264 (hardware)";
 "VP8 (software)" = "VP8 (software)";
-"Include system audio" = "Incluir audio del sistema";
+"Aspect" = "Aspecto";
+"Auto" = "Automático";
+"Expanded" = "Expandido";
+"Audio" = "Audio";
+"Audio source" = "Fuente de audio";
+"System audio (built-in)" = "Audio del sistema (integrado)";
+"No audio" = "Sin audio";
+"Input devices" = "Dispositivos de entrada";
+"No input devices found" = "No hay dispositivos de entrada";
+"%@ (not connected)" = "%@ (no conectado)";
 "Open kagami in browser" = "Abrir kagami en el navegador";
 "Settings…" = "Ajustes…";
 "Quit kagami" = "Salir de kagami";

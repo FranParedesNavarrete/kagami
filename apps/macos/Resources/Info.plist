@@ -31,6 +31,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>kagami reads the audio input you choose (for example BlackHole) to send the sound of your Mac to the TV.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>kagami captures your screen and system audio to show them on your TV.</string>
 </dict>

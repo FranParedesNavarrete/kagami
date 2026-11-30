@@ -1,0 +1,3 @@
+/* Textos de permisos de kagami para Mac. */
+"NSMicrophoneUsageDescription" = "kagami lee la entrada de audio que elijas (por ejemplo BlackHole) para enviar el sonido de tu Mac a la tele.";
+"NSScreenCaptureUsageDescription" = "kagami captura tu pantalla y el audio del sistema para mostrarlos en tu tele.";

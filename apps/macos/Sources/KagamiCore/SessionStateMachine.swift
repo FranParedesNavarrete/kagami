@@ -27,6 +27,9 @@ public enum SessionPhase: Equatable, Sendable {
 	/// Unido a la sala; oferta enviada, esperando que ICE conecte.
 	case negotiating(code: String)
 	case sharing(code: String)
+	/// Reconfigurando resolucion o codec: se cierra la PeerConnection actual y se
+	/// ofrece una NUEVA con el tamaño nuevo (nunca se cambia el de un stream).
+	case applying(code: String)
 	case paused(code: String)
 	/// Se perdio el WebSocket con el server y se intenta reanudar la sala
 	/// (SPECS §6.1); el video P2P puede seguir vivo. `paused` recuerda si el
@@ -39,8 +42,8 @@ public enum SessionPhase: Equatable, Sendable {
 
 	public var code: String? {
 		switch self {
-		case .connecting(let code), .negotiating(let code), .sharing(let code), .paused(let code),
-			.reconnecting(let code, _), .peerAway(let code, _): code
+		case .connecting(let code), .negotiating(let code), .sharing(let code), .applying(let code),
+			.paused(let code), .reconnecting(let code, _), .peerAway(let code, _): code
 		default: nil
 		}
 	}
@@ -54,6 +57,10 @@ public enum SessionEvent: Equatable, Sendable {
 	case roomJoined
 	case mediaConnected
 	case mediaDisconnected
+	/// Cambio de resolucion o codec con la sesion compartiendo.
+	case reconfigureRequested
+	/// La oferta de la conexion nueva ya salio; falta que ICE conecte.
+	case reconfigured
 	case pauseRequested
 	case resumeRequested
 	case signalingLost
@@ -89,6 +96,20 @@ public enum SessionStateMachine {
 		// Un restart-ice pone la sesion otra vez a negociar.
 		case (.sharing(let code), .mediaDisconnected), (.paused(let code), .mediaDisconnected):
 			return .negotiating(code: code)
+
+		case (.sharing(let code), .reconfigureRequested):
+			return .applying(code: code)
+		case (.applying(let code), .reconfigured):
+			return .negotiating(code: code)
+		// ICE de la conexion nueva puede conectar antes de que se anote `reconfigured`.
+		case (.applying(let code), .mediaConnected):
+			return .sharing(code: code)
+		// Si cae el medio o la señalizacion a mitad de cambio, manda la recuperacion
+		// de siempre: la oferta nueva se repite sobre la conexion que se esta creando.
+		case (.applying(let code), .mediaDisconnected):
+			return .negotiating(code: code)
+		case (.applying(let code), .signalingLost):
+			return .reconnecting(code: code, paused: false)
 
 		case (.sharing(let code), .pauseRequested):
 			return .paused(code: code)
