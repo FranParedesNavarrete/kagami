@@ -291,3 +291,112 @@ describe("EnvSchema", () => {
 		}
 	});
 });
+
+describe("protocolo de reconexion (SPECS.md §6.1)", () => {
+	const token = "a".repeat(32);
+
+	it("acepta resume-room con codigo y token validos, rechaza token corto o codigo malo", () => {
+		expect(
+			ClientMessageSchema.safeParse({
+				type: "resume-room",
+				code: "A2C4",
+				token,
+			}).success,
+		).toBe(true);
+		expect(
+			ClientMessageSchema.safeParse({
+				type: "resume-room",
+				code: "A2C4",
+				token: "corto",
+			}).success,
+		).toBe(false);
+		expect(
+			ClientMessageSchema.safeParse({ type: "resume-room", code: "bad", token })
+				.success,
+		).toBe(false);
+		expect(
+			ClientMessageSchema.safeParse({ type: "resume-room", code: "A2C4" })
+				.success,
+		).toBe(false);
+	});
+
+	it("acepta ping y pong sin payload", () => {
+		expect(ClientMessageSchema.safeParse({ type: "ping" }).success).toBe(true);
+		expect(ServerMessageSchema.safeParse({ type: "pong" }).success).toBe(true);
+	});
+
+	it("room-created y room-joined siguen validos sin resumeToken (server/cliente antiguos)", () => {
+		expect(
+			ServerMessageSchema.safeParse({
+				type: "room-created",
+				code: "A2C4",
+				expiresInMs: 600000,
+			}).success,
+		).toBe(true);
+		expect(ServerMessageSchema.safeParse({ type: "room-joined" }).success).toBe(
+			true,
+		);
+	});
+
+	it("room-created y room-joined admiten resumeToken, y lo rechazan si es demasiado corto", () => {
+		expect(
+			ServerMessageSchema.safeParse({
+				type: "room-created",
+				code: "A2C4",
+				expiresInMs: 600000,
+				resumeToken: token,
+			}).success,
+		).toBe(true);
+		expect(
+			ServerMessageSchema.safeParse({ type: "room-joined", resumeToken: "x" })
+				.success,
+		).toBe(false);
+	});
+
+	it("valida room-resumed, peer-disconnected y peer-resumed", () => {
+		expect(
+			ServerMessageSchema.safeParse({
+				type: "room-resumed",
+				role: "screen",
+				paired: false,
+				expiresInMs: 1234,
+			}).success,
+		).toBe(true);
+		expect(
+			ServerMessageSchema.safeParse({
+				type: "room-resumed",
+				role: "tv",
+				paired: false,
+				expiresInMs: null,
+			}).success,
+		).toBe(false);
+		expect(
+			ServerMessageSchema.safeParse({
+				type: "peer-disconnected",
+				graceMs: 60000,
+			}).success,
+		).toBe(true);
+		expect(
+			ServerMessageSchema.safeParse({ type: "peer-resumed" }).success,
+		).toBe(true);
+	});
+
+	it("set-jitter-target acepta 0..4000 ms enteros en ambos sentidos y rechaza el resto", () => {
+		for (const ms of [0, 400, 4000]) {
+			expect(
+				ClientMessageSchema.safeParse({ type: "set-jitter-target", ms })
+					.success,
+			).toBe(true);
+			expect(
+				ServerMessageSchema.safeParse({ type: "set-jitter-target", ms })
+					.success,
+			).toBe(true);
+		}
+		for (const ms of [-1, 4001, 12.5, "400"]) {
+			expect(
+				ClientMessageSchema.safeParse({ type: "set-jitter-target", ms })
+					.success,
+			).toBe(false);
+		}
+	});
+});

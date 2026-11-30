@@ -1,0 +1,65 @@
+/* Textos de la UI de kagami para Mac. La clave es el texto en ingles. */
+
+/* Estado */
+"Not connected" = "Sin conexión";
+"Connecting to room %@…" = "Conectando con la sala %@…";
+"Starting stream to room %@…" = "Iniciando la emisión a la sala %@…";
+"Sharing to room %@" = "Compartiendo en la sala %@";
+"Paused · room %@" = "En pausa · sala %@";
+"Sharing stopped" = "Compartir detenido";
+"The TV closed the room" = "La tele cerró la sala";
+"Connection to the server was lost" = "Se perdió la conexión con el servidor";
+"Room not found. Check the code on the TV." = "Sala no encontrada. Revisa el código en la tele.";
+"That code has expired. Use the new one on the TV." = "Ese código ha caducado. Usa el nuevo de la tele.";
+"That room already has a sender." = "Esa sala ya tiene un emisor.";
+"Can't reach the kagami server. Check Settings." = "No se alcanza el servidor de kagami. Revisa los Ajustes.";
+"The server rejected the request: %@" = "El servidor rechazó la petición: %@";
+"Streaming failed: %@" = "Falló la emisión: %@";
+"Screen Recording permission is required. Allow kagami in System Settings, then reopen it." = "Hace falta el permiso de Grabación de pantalla. Permite kagami en Ajustes del Sistema y vuelve a abrirlo.";
+"The server address is not valid. Check Settings." = "La dirección del servidor no es válida. Revisa los Ajustes.";
+"The virtual screen is not supported on this Mac." = "Esta Mac no admite la pantalla virtual.";
+"Reconnecting to the server… · room %@" = "Reconectando con el servidor… · sala %@";
+"TV reconnecting… · room %@" = "La tele se está reconectando… · sala %@";
+"Could not create the virtual screen: %@" = "No se pudo crear la pantalla virtual: %@";
+"Could not switch what is shared: %@" = "No se pudo cambiar lo que se comparte: %@";
+
+/* Menú */
+"Open Screen Recording settings…" = "Abrir ajustes de Grabación de pantalla…";
+"Cancel" = "Cancelar";
+"Pause sharing" = "Pausar";
+"Stop sharing" = "Dejar de compartir";
+"Resume sharing" = "Reanudar";
+"Connect to TV…" = "Conectar con la tele…";
+"Share" = "Compartir";
+"Display" = "Pantalla";
+"Extra screen (virtual)" = "Pantalla extra (virtual)";
+"Window or app" = "Ventana o app";
+"Choose window or app…" = "Elegir ventana o app…";
+"Quality" = "Calidad";
+"Mode" = "Modo";
+"Movie" = "Película";
+"Desktop" = "Escritorio";
+"Resolution" = "Resolución";
+"Native (up to 1440p)" = "Nativa (hasta 1440p)";
+"Bitrate ceiling" = "Techo de bitrate";
+"Automatic (%@ Mbps)" = "Automático (%@ Mbps)";
+"Codec" = "Códec";
+"H.264 (hardware)" = "H.264 (hardware)";
+"VP8 (software)" = "VP8 (software)";
+"Include system audio" = "Incluir audio del sistema";
+"Open kagami in browser" = "Abrir kagami en el navegador";
+"Settings…" = "Ajustes…";
+"Quit kagami" = "Salir de kagami";
+
+/* Ventanas */
+"Connect to TV" = "Conectar con la tele";
+"kagami Settings" = "Ajustes de kagami";
+"Enter the code shown on the TV" = "Introduce el código que muestra la tele";
+"Room code" = "Código de sala";
+"Set the server address in Settings first." = "Primero indica la dirección del servidor en Ajustes.";
+"Open Settings…" = "Abrir Ajustes…";
+"Connect" = "Conectar";
+"Server address" = "Dirección del servidor";
+"That does not look like a valid address." = "Esa dirección no parece válida.";
+"The same address you open on the TV. Without a scheme, https is assumed." = "La misma dirección que abres en la tele. Sin esquema se asume https.";
+"Launch at login" = "Abrir al iniciar sesión";

@@ -47,3 +47,15 @@ export function createPeerSession(pc: RTCPeerConnection): PeerSession {
 		},
 	};
 }
+
+// Identificador de sesion del SDP (linea "o=- <sess-id> <sess-version> ...").
+// libwebrtc lo mantiene fijo durante toda la vida de un RTCPeerConnection y
+// sube solo la version en cada re-oferta, mientras que un peer connection
+// NUEVO trae uno aleatorio distinto. Es lo que permite a la pantalla
+// distinguir "re-oferta (ICE restart) del mismo emisor: aplicala sobre mi
+// conexion actual" de "el emisor reconstruyo todo: monta una conexion
+// nueva", sin cambiar el protocolo de señalizacion.
+export function sdpSessionId(sdp: string): string | null {
+	const match = /^o=\S+ (\S+) \S+ /m.exec(sdp);
+	return match?.[1] ?? null;
+}

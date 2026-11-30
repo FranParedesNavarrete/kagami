@@ -269,6 +269,74 @@ repo desde el primer commit.
 - Sin cuentas y sin datos personales: no hay nada que exportar ni
   proteger más allá del fichero temporal.
 
+### 6.1 · Reconexión de la señalización (aditivo, retrocompatible)
+
+**Problema que resuelve.** Un parpadeo de Wi-Fi cerraba el WebSocket, el
+server llamaba a `rooms.leave` y la sala moría — la tele daba la sesión
+por terminada aunque el vídeo P2P siguiera vivo. Ahora hay dos tipos de
+salida y un camino de vuelta:
+
+- **Salida deliberada** (mensaje `leave`, o cierre limpio del WebSocket con
+  código 1000, 1001 —cerrar la pestaña— o 1005): igual que siempre, la
+  sala muere al instante (en cast, el emisor sigue la ruta de §6 de 30 min).
+- **Corte** (cierre sin código limpio, p. ej. 1006, o un socket que no
+  contesta al ping del server): el lado queda en **ventana de gracia de
+  60 s** (`PEER_GRACE_TTL_MS`). La sala sigue viva, el otro lado recibe
+  `peer-disconnected` (no `peer-left`) y solo quien presente el
+  **`resumeToken`** de ese lado puede recuperarlo. Aplica a la pantalla (en
+  cualquier fase) y al emisor de un espejo; el emisor de un cast conserva
+  su ventana propia de 30 min y también puede reanudar con token.
+- Durante la ventana el hueco queda **reservado**: un `join-room` sin token
+  recibe `room-full` (emisor) o `room-not-found` (si es la pantalla la
+  ausente). Pasada la ventana la sala se borra: ni el mismo token ni otro
+  emisor pueden usar ya el código (un código usado no vuelve). Si los dos
+  lados se pierden, manda la primera ventana que venza.
+- El token lo emite el server (16 bytes aleatorios, 32 hex), uno por lado;
+  el del emisor se renueva en cada `join-room`, así que el de un emisor
+  anterior deja de valer. Reanudar sustituye a la conexión vieja aunque el
+  server aún no se haya enterado de que murió; el cierre tardío de la vieja
+  se ignora.
+- Si el token no vale (o la sala ya no existe) la respuesta es siempre el
+  mismo `error` `room-not-found`: no se revela cuál de los dos casos es.
+
+**Mensajes nuevos — lista completa.** Ningún mensaje existente cambia de
+significado. Los campos nuevos de mensajes existentes son opcionales, de
+modo que un cliente que no los conozca (p. ej. el cliente nativo de macOS
+contra el protocolo anterior) los ignora y todo sigue funcionando; un
+cliente nuevo contra un server antiguo no recibe token y simplemente no
+reanuda. Esquemas en `packages/shared/src/schemas.ts`.
+
+Cliente → server:
+
+| Mensaje | Campos | Efecto |
+|---|---|---|
+| `resume-room` | `code`, `token` | Recupera el lado (pantalla o emisor) al que pertenece `token`. Responde `room-resumed`, o `error` `room-not-found`. En un cast, tras `room-resumed` el emisor recibe `cast-resumed` + `cast-status` como en un `join-room`. |
+| `ping` | — | Latido de aplicación; el server responde `pong`. El cliente web lo manda cada 10 s y reconecta si pasan 25 s sin recibir nada (los ping de protocolo del server no son visibles desde JS). |
+| `set-jitter-target` | `ms` (entero 0–4000) | El emisor pide a la pantalla un buffer de recepción (`jitterBufferTarget`); el server lo relaya tal cual. `0` = valor por defecto del navegador. Lo usa el "modo película". |
+
+Server → cliente:
+
+| Mensaje | Campos | Cuándo |
+|---|---|---|
+| `room-created` | + `resumeToken?` | Token de la pantalla. |
+| `room-joined` | + `resumeToken?` | Token del emisor. |
+| `room-resumed` | `role` (`screen`\|`sender`), `paired`, `expiresInMs` (`null` salvo pantalla sin emparejar: lo que queda del código de 10 min) | Respuesta a un `resume-room` válido. |
+| `peer-disconnected` | `graceMs` | El otro lado perdió la conexión y está en ventana de gracia: no es una salida definitiva. |
+| `peer-resumed` | — | El otro lado volvió. Es la señal para que el emisor repita un ICE restart si la conexión P2P sigue mal. |
+| `pong` | — | Respuesta a `ping`. |
+| `set-jitter-target` | `ms` | Relé del mensaje del emisor. |
+
+Además, el server manda un **ping de protocolo cada 20 s** a cada socket y
+termina (cierre anormal 1006 → ventana de gracia) al que no contestó al
+anterior: un socket muerto se detecta en 20–40 s en vez de en minutos.
+
+**Qué verifica la tele (pendiente de medir en la tele).** Que el navegador
+de webOS cierre sus WebSockets con un código no limpio ante un corte real
+de Wi-Fi (si enviara 1001/1005, el server lo trataría como salida
+deliberada y la sala moriría como antes), y que `jitterBufferTarget` (o
+`playoutDelayHint`) exista en su Chromium. Ver `docs/webrtc-quality.md`,
+ronda 5.
+
 ## 7 · Límites conocidos (honestidad por delante)
 
 - **iPhone: sin espejo de sistema.** Límite de iOS, no de kagami. El

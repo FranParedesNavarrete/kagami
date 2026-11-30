@@ -10,6 +10,16 @@ export const ROOM_TTL_MS = 10 * 60 * 1000;
 // real de bloquear el iPhone) — pero no para siempre. 30 min de ventana
 // para que el mismo codigo reconecte antes de que la sala muera de verdad.
 export const SCREEN_ALONE_TTL_MS = 30 * 60 * 1000;
+// SPECS.md §6.1: ventana de gracia tras perder el WebSocket de un lado SIN
+// cierre limpio (corte de Wi-Fi, portatil que se duerme). Durante ella la
+// sala no muere: el mismo lado puede volver con su resumeToken. Un cierre
+// limpio (el usuario cierra la pestaña, "leave") sigue matando la sala al
+// instante, como siempre.
+export const PEER_GRACE_TTL_MS = 60 * 1000;
+// Techo del buffer de jitter que el emisor puede pedir a la pantalla
+// ("movie mode", SPECS.md §6.1). 0 = volver al valor por defecto del
+// navegador.
+export const JITTER_TARGET_MAX_MS = 4000;
 
 const roomCodePattern = new RegExp(
 	`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$`,
@@ -24,6 +34,11 @@ const sdpSchema = z.object({
 	type: z.enum(["offer", "answer", "pranswer", "rollback"]),
 	sdp: z.string(),
 });
+
+// Token opaco que el server entrega al crear/unirse a una sala y que hay
+// que devolver en "resume-room" para recuperar el mismo lado de la sala.
+// Solo el server decide su formato (hoy 32 hex); el cliente no lo interpreta.
+export const ResumeTokenSchema = z.string().min(16).max(128);
 
 const iceCandidateSchema = z.object({
 	candidate: z.string(),
@@ -99,6 +114,18 @@ export const ClientMessageSchema = z.discriminatedUnion("type", [
 		volume: z.number().min(0).max(1),
 	}),
 	z.object({ type: z.literal("cast-status"), ...castStatusShape }),
+	// Aditivos (SPECS.md §6.1): un cliente que no los conozca no los envia y
+	// el protocolo anterior sigue funcionando tal cual.
+	z.object({
+		type: z.literal("resume-room"),
+		code: RoomCodeSchema,
+		token: ResumeTokenSchema,
+	}),
+	z.object({ type: z.literal("ping") }),
+	z.object({
+		type: z.literal("set-jitter-target"),
+		ms: z.number().int().min(0).max(JITTER_TARGET_MAX_MS),
+	}),
 ]);
 export type ClientMessage = z.infer<typeof ClientMessageSchema>;
 
@@ -110,8 +137,13 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
 		type: z.literal("room-created"),
 		code: RoomCodeSchema,
 		expiresInMs: z.number(),
+		// Aditivo (SPECS.md §6.1): opcional para tolerar un server anterior.
+		resumeToken: ResumeTokenSchema.optional(),
 	}),
-	z.object({ type: z.literal("room-joined") }),
+	z.object({
+		type: z.literal("room-joined"),
+		resumeToken: ResumeTokenSchema.optional(),
+	}),
 	z.object({ type: z.literal("peer-joined") }),
 	z.object({ type: z.literal("offer"), sdp: sdpSchema }),
 	z.object({ type: z.literal("answer"), sdp: sdpSchema }),
@@ -156,6 +188,26 @@ export const ServerMessageSchema = z.discriminatedUnion("type", [
 	// reconectara: la sala muere de verdad esta vez (a diferencia de
 	// "peer-left" durante un cast, que la pantalla ignora a proposito).
 	z.object({ type: z.literal("screen-alone-expired") }),
+	// Aditivos (SPECS.md §6.1).
+	z.object({
+		type: z.literal("room-resumed"),
+		role: z.enum(["screen", "sender"]),
+		// true si la sala ya tiene a los dos lados emparejados (o el otro
+		// lado esta en su ventana de gracia, pero llego a emparejarse).
+		paired: z.boolean(),
+		// Solo la pantalla sin emparejar: lo que queda del codigo de 10 min.
+		expiresInMs: z.number().nullable(),
+	}),
+	z.object({
+		type: z.literal("peer-disconnected"),
+		graceMs: z.number(),
+	}),
+	z.object({ type: z.literal("peer-resumed") }),
+	z.object({ type: z.literal("pong") }),
+	z.object({
+		type: z.literal("set-jitter-target"),
+		ms: z.number().int().min(0).max(JITTER_TARGET_MAX_MS),
+	}),
 	z.object({
 		type: z.literal("error"),
 		code: z.enum([

@@ -77,7 +77,7 @@ export function withStereoOpus(sdp: string): string {
 	return result.join("\r\n");
 }
 
-// Mismo mecanismo que `capMaxBitrate` (lib/quality.ts) pero para el
+// Mismo mecanismo que `applyQualityToSender` (lib/quality.ts) pero para el
 // unico encoding de audio — 128 kbps de techo real para audio de
 // sistema en estereo, no los ~32 kbps de una llamada de voz mono.
 export const AUDIO_MAX_BITRATE_BPS = 128_000;

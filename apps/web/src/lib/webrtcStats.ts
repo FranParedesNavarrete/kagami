@@ -71,6 +71,13 @@ export interface OutboundVideoStats {
 	// software (libvpx) no da tiempo, no importa cuanto bitrate se permita.
 	totalPacketSendDelay?: number;
 	packetsSent?: number;
+	// Que codificador esta usando de verdad ("libvpx", "VideoToolbox",
+	// "ExternalEncoder"...). Es la unica forma de comprobar si H.264 en el
+	// Mac sale por hardware o cae a software; powerEfficientEncoder lo
+	// confirma cuando el navegador lo informa (Chrome). Ambos son opcionales
+	// en la API: Safari/Firefox pueden no darlos.
+	encoderImplementation?: string;
+	powerEfficientEncoder?: boolean;
 }
 
 export async function getOutboundVideoStats(
@@ -91,6 +98,8 @@ export async function getOutboundVideoStats(
 				qualityLimitationReason: stat.qualityLimitationReason,
 				totalPacketSendDelay: stat.totalPacketSendDelay,
 				packetsSent: stat.packetsSent,
+				encoderImplementation: stat.encoderImplementation,
+				powerEfficientEncoder: stat.powerEfficientEncoder,
 			};
 		}
 	}
@@ -117,9 +126,10 @@ export async function getOutboundAudioStats(
 	return null;
 }
 
-// El otro lado del ajuste adaptativo (lib/quality.ts capMaxBitrate): lo
-// que WebRTC estima que la red puede llevar de verdad ahora mismo, del
-// par de candidatos ICE nominado (el que esta realmente en uso).
+// Solo para mostrar (y avisar si lo enviado lo supera): lo que WebRTC
+// estima que la red puede llevar ahora mismo, del par de candidatos ICE
+// nominado. NO se usa para recortar el bitrate — esa estimacion depende
+// de lo que se esta enviando (docs/webrtc-quality.md, ronda 5).
 export async function getAvailableOutgoingBitrate(
 	pc: RTCPeerConnection,
 ): Promise<number | null> {
