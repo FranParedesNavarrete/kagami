@@ -1,0 +1,3 @@
+import KagamiUI
+
+runKagamiApp()

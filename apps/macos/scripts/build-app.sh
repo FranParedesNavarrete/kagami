@@ -21,6 +21,7 @@ BIN_DIR=$(swift build -c release --show-bin-path)
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/KagamiMac" "$APP/Contents/MacOS/KagamiMac"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 for lproj in Resources/*.lproj; do
 	cp -R "$lproj" "$APP/Contents/Resources/"
 done
@@ -40,8 +41,20 @@ fi
 # Firma de dentro hacia fuera: framework y luego el bundle. Se limpian los
 # xattr heredados del xcframework, que codesign rechaza.
 xattr -cr "$APP"
-codesign --force -s - "$APP/Contents/Frameworks/WebRTC.framework"
-codesign --force -s - --identifier es.kagami.mac "$APP"
+# Firma estable si existe el certificado local (scripts/setup-signing.sh):
+# con ad-hoc, cada build pierde el permiso de Grabacion de pantalla.
+SIGN_DIR="$HOME/Library/Application Support/kagami-signing"
+SIGN_KEYCHAIN="$SIGN_DIR/signing.keychain-db"
+if [[ -f "$SIGN_KEYCHAIN" ]]; then
+	security unlock-keychain -p "$(cat "$SIGN_DIR/keychain-password")" "$SIGN_KEYCHAIN"
+	SIGN_ARGS=(-s "kagami Local Signing" --keychain "$SIGN_KEYCHAIN")
+else
+	echo "AVISO: firma ad-hoc; cada build pedira de nuevo el permiso de Grabacion de pantalla." >&2
+	echo "       Ejecuta scripts/setup-signing.sh una vez para evitarlo." >&2
+	SIGN_ARGS=(-s -)
+fi
+codesign --force "${SIGN_ARGS[@]}" "$APP/Contents/Frameworks/WebRTC.framework"
+codesign --force "${SIGN_ARGS[@]}" --identifier es.kagami.mac "$APP"
 codesign --verify --verbose=1 "$APP"
 
 mkdir -p "$OUT_DIR"

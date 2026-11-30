@@ -1,34 +1,33 @@
 import KagamiCore
 import KagamiMedia
-import SwiftUI
 
 // Etiquetas de UI: las claves son el texto en ingles y se traducen con
 // Resources/*.lproj/Localizable.strings.
 
 extension CaptureMode {
-	var label: LocalizedStringKey {
+	var label: String {
 		switch self {
-		case .movie: "Movie"
-		case .desktop: "Desktop"
+		case .movie: String(localized: "Movie")
+		case .desktop: String(localized: "Desktop")
 		}
 	}
 }
 
 extension ResolutionPreset {
-	var label: LocalizedStringKey {
+	var label: String {
 		switch self {
 		case .p720: "720p"
 		case .p1080: "1080p"
-		case .nativeCapped: "Native (up to 1440p)"
+		case .nativeCapped: String(localized: "Native (up to 1440p)")
 		}
 	}
 }
 
 extension VideoCodecChoice {
-	var label: LocalizedStringKey {
+	var label: String {
 		switch self {
-		case .h264: "H.264 (hardware)"
-		case .vp8: "VP8 (software)"
+		case .h264: String(localized: "H.264 (hardware)")
+		case .vp8: String(localized: "VP8 (software)")
 		}
 	}
 }
