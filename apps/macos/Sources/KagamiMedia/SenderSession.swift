@@ -30,6 +30,7 @@ public final class SenderSession {
 	public private(set) var stats = StreamStats()
 	public private(set) var source: ShareSource = .display(CGMainDisplayID())
 	public private(set) var displays: [DisplayInfo] = []
+	public private(set) var audioDevices: [AudioInputDevice] = []
 	/// Aviso no fatal (p. ej. la pantalla virtual no esta disponible).
 	public private(set) var notice: Notice?
 
@@ -37,6 +38,10 @@ public final class SenderSession {
 		case virtualDisplayUnavailable
 		case virtualDisplayFailed(String)
 		case shareFailed(String)
+		/// El dispositivo de entrada elegido no esta conectado.
+		case audioDeviceMissing(String)
+		case microphoneDenied
+		case audioInputFailed(String)
 	}
 
 	public var settings: QualitySettings {
@@ -52,6 +57,10 @@ public final class SenderSession {
 	private var client: SignalingClient?
 	private var engine: MediaEngine?
 	private var capture: ScreenCapture?
+	private let sink = MediaSink()
+	private var audioInput: AudioInputCapture?
+	private var audioWatcher: AudioDeviceWatcher?
+	private var rebuildTask: Task<Void, Never>?
 	private var peer: MirrorPeer?
 	private var runTask: Task<Void, Never>?
 	private var statsTask: Task<Void, Never>?
@@ -75,7 +84,8 @@ public final class SenderSession {
 
 	/// Solo para pruebas: sustituye a ScreenCaptureKit por una fuente de
 	/// frames sintetica (y salta el permiso de grabacion de pantalla).
-	public var syntheticMediaSource: (@MainActor (MediaEngine) -> Void)?
+	/// Se invoca al empezar y en cada reconstruccion (tamaño de lienzo nuevo).
+	public var syntheticMediaSource: (@MainActor (MediaSink, _ canvasWidth: Int, _ canvasHeight: Int) -> Void)?
 
 	public init(defaults: UserDefaults = .standard) {
 		self.defaults = defaults
@@ -87,6 +97,10 @@ public final class SenderSession {
 			settings = QualitySettings()
 		}
 		refreshDisplays()
+		refreshAudioDevices()
+		audioWatcher = AudioDeviceWatcher { [weak self] in
+			Task { @MainActor in self?.refreshAudioDevices() }
+		}
 		screenObserver = NotificationCenter.default.addObserver(
 			forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
 		) { [weak self] _ in
@@ -111,6 +125,11 @@ public final class SenderSession {
 		if case .display(let id) = source, !displays.contains(where: { $0.id == id }) {
 			source = .display(CGMainDisplayID())
 		}
+	}
+
+	public func refreshAudioDevices() {
+		let found = AudioInputDevices.list()
+		if found != audioDevices { audioDevices = found }
 	}
 
 	/// Pantallas fisicas elegibles (la virtual tiene su propio interruptor).
@@ -167,14 +186,15 @@ public final class SenderSession {
 	public func pause() {
 		guard case .sharing = phase else { return }
 		dispatch(.pauseRequested)
-		engine?.setSystemAudio(enabled: false)
+		engine?.setAudio(enabled: false)
+		audioInput?.stop()
 		Task { await capture?.stop() }
 	}
 
 	public func resume() {
 		guard case .paused = phase else { return }
 		dispatch(.resumeRequested)
-		engine?.setSystemAudio(enabled: settings.includeSystemAudio)
+		Task { await applyAudioSource() }
 		Task {
 			do {
 				try await capture?.start(filter: try await currentFilter())
@@ -271,23 +291,76 @@ public final class SenderSession {
 
 	private func beginMedia() async {
 		do {
-			let native = nativePixelSize()
-			let canvas = settings.resolution.canvasSize(nativeWidth: native.width, nativeHeight: native.height)
+			let canvas = currentCanvasSize()
 			let engine = MediaEngine(settings: settings, canvasWidth: canvas.width, canvasHeight: canvas.height)
 			self.engine = engine
+			sink.bind(engine)
 			if let syntheticMediaSource {
-				syntheticMediaSource(engine)
+				syntheticMediaSource(sink, canvas.width, canvas.height)
 			} else {
-				let capture = ScreenCapture(engine: engine, mode: settings.mode) { [weak self] error in
+				let capture = ScreenCapture(
+					sink: sink, canvasWidth: canvas.width, canvasHeight: canvas.height, mode: settings.mode,
+					aspect: settings.aspect
+				) { [weak self] error in
 					Task { @MainActor in await self?.captureStopped(error) }
 				}
 				self.capture = capture
 				try await capture.start(filter: try await currentFilter())
 			}
+			await applyAudioSource()
 			// Antes que la oferta (como el web): la tele lo guarda y lo aplica al
 			// tener receptores. 0 = por defecto, y borra el de una sesion anterior.
 			try? await client?.send(.setJitterTarget(ms: Self.jitterTarget(for: settings.mode)))
+			// El reencuadre ya se aplica aqui, en el origen: la tele se deja en
+			// "auto" para no aplicarlo dos veces (y por si venia de otro emisor).
+			try? await client?.send(.setAspectMode(.auto))
 			try await offerNewPeer()
+			startStatsLoop()
+		} catch {
+			await fail(error)
+		}
+	}
+
+	private func currentCanvasSize() -> (width: Int, height: Int) {
+		let native = nativePixelSize()
+		return settings.resolution.canvasSize(nativeWidth: native.width, nativeHeight: native.height)
+	}
+
+	// MARK: Cambio de resolucion o codec en vivo
+
+	/// Resolucion y codec no se pueden cambiar en un stream en curso (congela el
+	/// decodificador de la tele). Se hace lo mismo que el web al reconstruir la
+	/// conexion: se cierra la PeerConnection, se crea una NUEVA con el tamaño y el
+	/// codec nuevos (otro id de sesion en el `o=` de la oferta, asi que la tele
+	/// monta un decodificador nuevo) y se reutilizan la señalizacion y la captura.
+	private func rebuildMedia() async {
+		guard case .sharing = phase, let client, engine != nil else { return }
+		dispatch(.reconfigureRequested)
+		recoveryTask?.cancel()
+		recoveryTask = nil
+		statsTask?.cancel()
+		statsTask = nil
+		peer?.close()
+		peer = nil
+		do {
+			let canvas = currentCanvasSize()
+			let newEngine = MediaEngine(settings: settings, canvasWidth: canvas.width, canvasHeight: canvas.height)
+			// Primero se reapunta el sink: los frames que lleguen con el tamaño
+			// viejo los reescala libwebrtc hasta que SCK aplique el nuevo.
+			sink.bind(newEngine)
+			engine = newEngine
+			if let syntheticMediaSource {
+				syntheticMediaSource(sink, canvas.width, canvas.height)
+			} else {
+				await capture?.reconfigure(canvasWidth: canvas.width, canvasHeight: canvas.height)
+			}
+			guard phase.isActive, engine === newEngine else { return }
+			await applyAudioSource()
+			try? await client.send(.setJitterTarget(ms: Self.jitterTarget(for: settings.mode)))
+			guard phase.isActive, engine === newEngine else { return }
+			try await offerNewPeer()
+			guard phase.isActive, engine === newEngine else { return }
+			dispatch(.reconfigured)
 			startStatsLoop()
 		} catch {
 			await fail(error)
@@ -303,6 +376,7 @@ public final class SenderSession {
 		recoveryTask = nil
 		peer?.close()
 		offerSent = false
+		lastIceState = .disconnected
 		pendingCandidates = []
 		let newPeer = try engine.makePeer(
 			onCandidate: { [weak self] candidate in
@@ -381,8 +455,12 @@ public final class SenderSession {
 			while !Task.isCancelled {
 				try? await Task.sleep(for: .seconds(1))
 				guard let self, let peer = self.peer else { continue }
-				let snapshot = await peer.stats()
+				var snapshot = await peer.stats()
 				if Task.isCancelled { return }
+				if let device = self.engine?.audioDevice {
+					snapshot.audioUnderruns = Int(device.underruns)
+					snapshot.audioTrims = Int(device.trims)
+				}
 				self.stats = snapshot
 			}
 		}
@@ -413,9 +491,15 @@ public final class SenderSession {
 		statsTask = nil
 		peer?.close()
 		peer = nil
+		rebuildTask?.cancel()
+		rebuildTask = nil
+		rebuildPending = false
+		audioInput?.stop()
+		audioInput = nil
 		let capture = self.capture
 		self.capture = nil
 		await capture?.stop()
+		sink.unbind()
 		engine = nil
 		stats = StreamStats()
 		let client = self.client
@@ -509,8 +593,9 @@ public final class SenderSession {
 
 	// MARK: Ajustes en vivo
 
-	// Resolucion y codec quedan fijos durante la sesion (renegociarlos
-	// congela la tele); bitrate, modo y audio se aplican al vuelo.
+	// Bitrate, modo, audio y aspecto se aplican al vuelo. Resolucion y codec no
+	// se pueden cambiar en un stream en curso: con la sesion compartiendo se
+	// hace una renegociacion limpia sobre una PeerConnection nueva (`rebuildMedia`).
 	private func applyLiveSettings(old: QualitySettings) {
 		peer?.updateBitrate(settings.maxBitrate)
 		if settings.mode != old.mode {
@@ -518,13 +603,98 @@ public final class SenderSession {
 			let jitter = Self.jitterTarget(for: settings.mode)
 			if phase.isActive { Task { try? await client?.send(.setJitterTarget(ms: jitter)) } }
 		}
-		if settings.includeSystemAudio != old.includeSystemAudio, case .sharing = phase {
-			engine?.setSystemAudio(enabled: settings.includeSystemAudio)
+		if settings.aspect != old.aspect {
+			Task { await capture?.setAspect(settings.aspect) }
+		}
+		if settings.audioSource != old.audioSource, engine != nil, !isPausedPhase {
+			notice = nil
+			Task { await applyAudioSource() }
+		}
+		if settings.resolution != old.resolution || settings.codec != old.codec {
+			requestRebuild()
 		}
 	}
 
-	/// Resolucion y codec no se cambian con la sesion en marcha.
-	public var canChangeSessionFixedSettings: Bool { !phase.isActive }
+	private var isPausedPhase: Bool {
+		switch phase {
+		case .paused, .reconnecting(_, true), .peerAway(_, true): true
+		default: false
+		}
+	}
+
+	private var rebuildPending = false
+
+	/// Un cambio pedido mientras ya hay otro en curso se encadena detras, con
+	/// los ajustes ya vigentes, en vez de perderse o solaparse.
+	private func requestRebuild() {
+		if rebuildTask != nil {
+			rebuildPending = true
+			return
+		}
+		guard case .sharing = phase else { return }
+		rebuildTask = Task { [weak self] in
+			repeat {
+				guard let self else { return }
+				self.rebuildPending = false
+				await self.rebuildMedia()
+				if self.rebuildPending { await self.waitUntilSharing() }
+			} while self?.rebuildPending == true && self?.phase.isActive == true
+			self?.rebuildTask = nil
+		}
+	}
+
+	private func waitUntilSharing() async {
+		for _ in 0..<100 {
+			if case .sharing = phase { return }
+			if !phase.isActive { return }
+			try? await Task.sleep(for: .milliseconds(100))
+		}
+	}
+
+	/// Resolucion y codec se pueden cambiar sin sesion o compartiendo; en los
+	/// estados intermedios (conectando, pausa, reconectando, aplicando) no.
+	public var canChangeSessionFixedSettings: Bool {
+		switch phase {
+		case .sharing: true
+		default: !phase.isActive
+		}
+	}
+
+	// MARK: Fuente de audio
+
+	/// Lleva la fuente de audio elegida al estado real: audio del sistema de SCK,
+	/// un dispositivo de entrada de CoreAudio o nada. Una sola fuente a la vez, y
+	/// el buffer se vacia al cambiar para no mezclar restos de la anterior.
+	private func applyAudioSource() async {
+		guard let engine else { return }
+		let source = settings.audioSource
+		sink.audioDevice?.resetBuffer()
+		switch source {
+		case .system:
+			audioInput?.stop()
+			sink.systemAudioEnabled = true
+			engine.setAudio(enabled: true)
+		case .none:
+			audioInput?.stop()
+			sink.systemAudioEnabled = false
+			engine.setAudio(enabled: false)
+		case .device(let uid, let name):
+			sink.systemAudioEnabled = false
+			engine.setAudio(enabled: true)
+			let input = audioInput ?? AudioInputCapture(sink: sink)
+			audioInput = input
+			do {
+				try await input.start(deviceUID: uid, deviceName: name)
+				if case .audioDeviceMissing = notice { notice = nil }
+			} catch AudioInputError.deviceNotFound {
+				notice = .audioDeviceMissing(name)
+			} catch AudioInputError.microphoneDenied {
+				notice = .microphoneDenied
+			} catch {
+				notice = .audioInputFailed(error.localizedDescription)
+			}
+		}
+	}
 }
 
 extension Array {

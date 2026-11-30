@@ -108,11 +108,12 @@ func runCase(codec: VideoCodecChoice) async -> Bool {
 		kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
 	]
 	CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pool)
-	let injector = engine.injector
 	let device = engine.audioDevice
+	let sink = MediaSink()
+	sink.bind(engine)
 
 	let frames = (0..<8).compactMap { makeFrame(pool!, tick: $0 * 40) }
-	let feeder = Feeder(frames: frames, injector: injector, device: device)
+	let feeder = Feeder(frames: frames, sink: sink)
 	feeder.start()
 
 	try? await Task.sleep(for: .seconds(4))
@@ -166,26 +167,32 @@ func runCase(codec: VideoCodecChoice) async -> Bool {
 // Fuera del MainActor: los timers corren en hilos de fondo.
 final class Feeder: @unchecked Sendable {
 	private let frames: [CVPixelBuffer]
-	private let injector: VideoFrameInjector
-	private let device: KGMSystemAudioDevice
+	private let sink: MediaSink
 	private let frameTimer = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
 	private let audioTimer = DispatchSource.makeTimerSource(queue: .global(qos: .userInteractive))
 	private var tick = 0
 	private var phase = 0.0
+	private let audioProfile: SineProfile?
+	private var producer: SineProducer?
 
-	init(frames: [CVPixelBuffer], injector: VideoFrameInjector, device: KGMSystemAudioDevice) {
+	init(frames: [CVPixelBuffer], sink: MediaSink, audioProfile: SineProfile? = nil) {
 		self.frames = frames
-		self.injector = injector
-		self.device = device
+		self.sink = sink
+		self.audioProfile = audioProfile
 	}
 
 	func start() {
 		frameTimer.schedule(deadline: .now(), repeating: .milliseconds(33))
 		frameTimer.setEventHandler { [self] in
 			tick += 1
-			injector.push(frames[tick % frames.count], timestampNs: Int64(DispatchTime.now().uptimeNanoseconds))
+			sink.pushVideo(frames[tick % frames.count], timestampNs: Int64(DispatchTime.now().uptimeNanoseconds))
 		}
 		frameTimer.resume()
+		if let audioProfile {
+			producer = SineProducer(profile: audioProfile) { [sink] samples, _ in sink.pushAudio(samples) }
+			producer?.start()
+			return
+		}
 		audioTimer.schedule(deadline: .now(), repeating: .milliseconds(10))
 		audioTimer.setEventHandler { [self] in
 			var samples = [Int16](repeating: 0, count: 480 * 2)
@@ -195,14 +202,14 @@ final class Feeder: @unchecked Sendable {
 				samples[i * 2] = v
 				samples[i * 2 + 1] = v
 			}
-			samples.withUnsafeBufferPointer { device.pushInterleavedInt16($0.baseAddress!, frameCount: 480, channels: 2) }
+			sink.pushAudio(samples)
 		}
 		audioTimer.resume()
 	}
 
 	func stop() {
 		frameTimer.cancel()
-		audioTimer.cancel()
+		if let producer { producer.stop() } else { audioTimer.cancel() }
 	}
 }
 
@@ -294,16 +301,24 @@ if let roomIndex = args.firstIndex(of: "--room"), args.count > roomIndex + 2 {
 	session.settings.codec = codecName == "vp8" ? .vp8 : .h264
 	nonisolated(unsafe) var feeder: Feeder?
 	let realCapture = args.contains("--real-capture")
-	if !realCapture { session.syntheticMediaSource = { engine in
+	if !realCapture { session.syntheticMediaSource = { sink, width, height in
+		feeder?.stop()
 		var pool: CVPixelBufferPool?
 		let attrs: [CFString: Any] = [
 			kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-			kCVPixelBufferWidthKey: engine.canvasWidth, kCVPixelBufferHeightKey: engine.canvasHeight,
+			kCVPixelBufferWidthKey: width, kCVPixelBufferHeightKey: height,
 			kCVPixelBufferIOSurfacePropertiesKey: [:] as [String: Any],
 		]
 		CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pool)
 		let frames = (0..<8).compactMap { makeFrame(pool!, tick: $0 * 40) }
-		feeder = Feeder(frames: frames, injector: engine.injector, device: engine.audioDevice)
+		var audioProfile: SineProfile?
+		if let index = args.firstIndex(of: "--audio-profile") {
+			audioProfile = SineProfile.all.first { $0.name.hasPrefix(args[index + 1]) }
+			if let replay = args.firstIndex(of: "--replay") { audioProfile = SineProfile.replay(path: args[replay + 1]) }
+		}
+		if args.contains("--legacy-buffering") { sink.audioDevice?.useLegacyBufferingForComparison() }
+		if args.contains("--legacy-framecount") { sink.audioDevice?.useLegacyFrameCountForComparison() }
+		feeder = Feeder(frames: frames, sink: sink, audioProfile: audioProfile)
 		feeder?.start()
 	} }
 	if args.contains("--extra-screen") {
@@ -311,8 +326,50 @@ if let roomIndex = args.firstIndex(of: "--room"), args.count > roomIndex + 2 {
 		print("extra screen on=\(session.isExtraScreenOn) source=\(session.source) notice=\(String(describing: session.notice))")
 	}
 	let dropAt = args.firstIndex(of: "--drop-at").flatMap { Int(args[$0 + 1]) }
+	// --switch-resolution-at N <720p|1080p|native>: cambia la resolucion en vivo.
+	let switchAt = args.firstIndex(of: "--switch-resolution-at").flatMap { Int(args[$0 + 1]) }
+	let switchTo: ResolutionPreset = {
+		guard let index = args.firstIndex(of: "--switch-resolution-at"), args.count > index + 2 else { return .p720 }
+		switch args[index + 2] {
+		case "1080p": return .p1080
+		case "native": return .nativeCapped
+		default: return .p720
+		}
+	}()
+	// --switch-codec-at N <h264|vp8>
+	let codecAt = args.firstIndex(of: "--switch-codec-at").flatMap { Int(args[$0 + 1]) }
+	let codecTo: VideoCodecChoice = args.firstIndex(of: "--switch-codec-at").map { args[$0 + 2] == "vp8" ? .vp8 : .h264 } ?? .vp8
+	// --aspect-at N <auto|expanded|16:9|4:3|21:9> (con --real-capture)
+	let aspectAt = args.firstIndex(of: "--aspect-at").flatMap { Int(args[$0 + 1]) }
+	let aspectTo = args.firstIndex(of: "--aspect-at").flatMap { AspectMode(rawValue: args[$0 + 2]) } ?? .auto
+	// --aspect-sweep <fichero>: recorre los cinco modos y anota cada uno en el
+	// fichero marcador cuando ya esta aplicado (la tele saca una captura).
+	let sweepMarker = args.firstIndex(of: "--aspect-sweep").map { args[$0 + 1] }
 	session.connect(code: code, serverURL: server)
+	if let sweepMarker {
+		while session.phase != .sharing(code: code) { try? await Task.sleep(for: .milliseconds(200)) }
+		try? await Task.sleep(for: .seconds(3))
+		for mode in AspectMode.allCases {
+			session.settings.aspect = mode
+			try? await Task.sleep(for: .seconds(3))
+			print("-- aspect \(mode.rawValue) applied; stats=\(session.stats.summary)")
+			try? "\(mode.rawValue)".write(toFile: sweepMarker, atomically: true, encoding: .utf8)
+			try? await Task.sleep(for: .seconds(2))
+		}
+	}
 	for second in 0..<seconds {
+		if second == switchAt {
+			print("-- switching resolution to \(switchTo) while sharing")
+			session.settings.resolution = switchTo
+		}
+		if second == codecAt {
+			print("-- switching codec to \(codecTo) while sharing")
+			session.settings.codec = codecTo
+		}
+		if second == aspectAt {
+			print("-- switching aspect to \(aspectTo.rawValue) while sharing")
+			session.settings.aspect = aspectTo
+		}
 		if second == dropAt {
 			print("-- dropping the signaling socket abnormally")
 			session.simulateSignalingDrop()
@@ -328,6 +385,23 @@ if let roomIndex = args.firstIndex(of: "--room"), args.count > roomIndex + 2 {
 	print(sharing ? "ROOM PASS: sharing" : "ROOM FAIL: phase=\(session.phase)")
 	exit(sharing ? 0 : 1)
 }
+
+if let index = args.firstIndex(of: "--analyze-raw") {
+	let data = (try? Data(contentsOf: URL(fileURLWithPath: args[index + 1]))) ?? Data()
+	if let analysis = analyzeSine(data, skipSeconds: 2.0) {
+		print("RECEIVED(real TV page): \(analysis.summary)")
+		exit(0)
+	}
+	print("RECEIVED(real TV page): no tone found (\(data.count) bytes)")
+	exit(1)
+}
+if args.contains("--input-devices") { exit(await runInputDeviceCheck(arguments: args) ? 0 : 1) }
+if args.contains("--sck-audio-trace") {
+	let seconds = args.firstIndex(of: "--seconds").flatMap { Double(args[$0 + 1]) } ?? 8
+	exit(await runSCKAudioTrace(seconds: seconds) ? 0 : 1)
+}
+if args.contains("--device-test") { exit(await runDeviceSuite(arguments: args) ? 0 : 1) }
+if args.contains("--audio-test") { exit(await runAudioSuite(arguments: args) ? 0 : 1) }
 
 let results = await [runCase(codec: .h264), runCase(codec: .vp8)]
 exit(results.allSatisfy { $0 } ? 0 : 1)

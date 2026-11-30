@@ -54,6 +54,10 @@ let package = Package(
 			]
 		),
 		.testTarget(name: "KagamiCoreTests", dependencies: ["KagamiCore"]),
+		.testTarget(
+			name: "KagamiAudioTests",
+			dependencies: ["KagamiAudioBridge", .product(name: "WebRTC", package: "WebRTC")]
+		),
 		.testTarget(name: "KagamiUITests", dependencies: ["KagamiUI", "KagamiCore", "KagamiMedia"]),
 	]
 )

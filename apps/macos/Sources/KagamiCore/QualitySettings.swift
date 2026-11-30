@@ -73,15 +73,90 @@ public enum BitrateCeiling: String, Codable, CaseIterable, Sendable {
 	}
 }
 
+/// De donde sale el audio que se manda a la tele (equivalente de `audioSource.ts`).
+public enum AudioSourceChoice: Codable, Equatable, Hashable, Sendable {
+	/// Audio del sistema capturado por ScreenCaptureKit, sin instalar nada.
+	case system
+	/// Cualquier dispositivo de entrada de CoreAudio, p. ej. BlackHole 2ch.
+	/// El `uid` es estable entre arranques; el nombre solo se guarda para
+	/// poder mostrarlo cuando el dispositivo no esta conectado.
+	case device(uid: String, name: String)
+	case none
+
+	private enum CodingKeys: String, CodingKey { case kind, uid, name }
+
+	public init(from decoder: Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		switch try container.decode(String.self, forKey: .kind) {
+		case "device":
+			self = .device(
+				uid: try container.decode(String.self, forKey: .uid),
+				name: try container.decodeIfPresent(String.self, forKey: .name) ?? "")
+		case "none": self = .none
+		default: self = .system
+		}
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		switch self {
+		case .system: try container.encode("system", forKey: .kind)
+		case .none: try container.encode("none", forKey: .kind)
+		case .device(let uid, let name):
+			try container.encode("device", forKey: .kind)
+			try container.encode(uid, forKey: .uid)
+			try container.encode(name, forKey: .name)
+		}
+	}
+
+	public var deviceUID: String? {
+		if case .device(let uid, _) = self { uid } else { nil }
+	}
+}
+
 public struct QualitySettings: Codable, Equatable, Sendable {
 	public var mode: CaptureMode = .desktop
 	public var resolution: ResolutionPreset = .p1080
 	public var bitrate: BitrateCeiling = .automatic
 	// H.264 primero (VideoToolbox por hardware), VP8 de respaldo.
 	public var codec: VideoCodecChoice = .h264
-	public var includeSystemAudio: Bool = true
+	public var audioSource: AudioSourceChoice = .system
+	public var aspect: AspectMode = .auto
 
 	public init() {}
 
 	public var maxBitrate: Int { bitrate.bitsPerSecond(for: mode) }
+
+	private enum CodingKeys: String, CodingKey {
+		case mode, resolution, bitrate, codec, audioSource, aspect
+		// Version 0.2.x: interruptor de audio del sistema.
+		case includeSystemAudio
+	}
+
+	// Tolerante: los ajustes guardados por versiones anteriores no tienen
+	// los campos nuevos y no deben perderse.
+	public init(from decoder: Decoder) throws {
+		self.init()
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		mode = try container.decodeIfPresent(CaptureMode.self, forKey: .mode) ?? mode
+		resolution = try container.decodeIfPresent(ResolutionPreset.self, forKey: .resolution) ?? resolution
+		bitrate = try container.decodeIfPresent(BitrateCeiling.self, forKey: .bitrate) ?? bitrate
+		codec = try container.decodeIfPresent(VideoCodecChoice.self, forKey: .codec) ?? codec
+		aspect = try container.decodeIfPresent(AspectMode.self, forKey: .aspect) ?? aspect
+		if let source = try container.decodeIfPresent(AudioSourceChoice.self, forKey: .audioSource) {
+			audioSource = source
+		} else if let included = try container.decodeIfPresent(Bool.self, forKey: .includeSystemAudio) {
+			audioSource = included ? .system : .none
+		}
+	}
+
+	public func encode(to encoder: Encoder) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		try container.encode(mode, forKey: .mode)
+		try container.encode(resolution, forKey: .resolution)
+		try container.encode(bitrate, forKey: .bitrate)
+		try container.encode(codec, forKey: .codec)
+		try container.encode(audioSource, forKey: .audioSource)
+		try container.encode(aspect, forKey: .aspect)
+	}
 }

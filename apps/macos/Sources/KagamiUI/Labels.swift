@@ -23,6 +23,21 @@ extension ResolutionPreset {
 	}
 }
 
+extension AspectMode {
+	var label: String {
+		switch self {
+		case .auto: String(localized: "Auto")
+		case .expanded: String(localized: "Expanded")
+		case .ratio16x9: "16:9"
+		case .ratio4x3: "4:3"
+		case .ratio21x9: "21:9"
+		}
+	}
+
+	/// Orden del menu (el de `ASPECT_MODES` del web, con 4:3 antes que 21:9).
+	static let menuOrder: [AspectMode] = [.auto, .expanded, .ratio16x9, .ratio4x3, .ratio21x9]
+}
+
 extension VideoCodecChoice {
 	var label: String {
 		switch self {
@@ -53,6 +68,7 @@ enum StatusText {
 		case .connecting(let code): return String(localized: "Connecting to room \(code)…")
 		case .negotiating(let code): return String(localized: "Starting stream to room \(code)…")
 		case .sharing(let code): return String(localized: "Sharing to room \(code)")
+		case .applying(let code): return String(localized: "Applying new settings… · room \(code)")
 		case .paused(let code): return String(localized: "Paused · room \(code)")
 		case .reconnecting(let code, _): return String(localized: "Reconnecting to the server… · room \(code)")
 		case .peerAway(let code, _): return String(localized: "TV reconnecting… · room \(code)")
@@ -83,6 +99,10 @@ enum StatusText {
 			String(localized: "The virtual screen is not supported on this Mac.")
 		case .virtualDisplayFailed(let text): String(localized: "Could not create the virtual screen: \(text)")
 		case .shareFailed(let text): String(localized: "Could not switch what is shared: \(text)")
+		case .audioDeviceMissing(let name): String(localized: "Audio input “\(name)” is not connected.")
+		case .microphoneDenied:
+			String(localized: "Microphone access is needed to read an audio input. Allow kagami in System Settings.")
+		case .audioInputFailed(let text): String(localized: "Could not start the audio input: \(text)")
 		}
 	}
 }

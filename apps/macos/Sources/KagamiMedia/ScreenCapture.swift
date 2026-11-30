@@ -17,16 +17,12 @@ public enum CaptureError: Error, LocalizedError {
 
 /// Recibe frames y audio de SCStream en la cola de captura.
 private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-	let injector: VideoFrameInjector
-	let audioDevice: KGMSystemAudioDevice
+	let sink: MediaSink
 	let onStop: @Sendable (Error) -> Void
+	private var converter: PCMConverter?
 
-	init(
-		injector: VideoFrameInjector, audioDevice: KGMSystemAudioDevice,
-		onStop: @escaping @Sendable (Error) -> Void
-	) {
-		self.injector = injector
-		self.audioDevice = audioDevice
+	init(sink: MediaSink, onStop: @escaping @Sendable (Error) -> Void) {
+		self.sink = sink
 		self.onStop = onStop
 	}
 
@@ -53,79 +49,62 @@ private final class StreamOutput: NSObject, SCStreamOutput, SCStreamDelegate, @u
 			let pixelBuffer = sampleBuffer.imageBuffer
 		else { return }
 		let seconds = CMTimeGetSeconds(sampleBuffer.presentationTimeStamp)
-		injector.push(pixelBuffer, timestampNs: Int64(seconds * 1_000_000_000))
+		sink.pushVideo(pixelBuffer, timestampNs: Int64(seconds * 1_000_000_000))
 	}
 
-	// SCK entrega Float32 no intercalado a 48 kHz (lo pedido en la
-	// configuracion); libwebrtc quiere Int16 intercalado.
+	// El formato se lee del AudioStreamBasicDescription real de cada buffer:
+	// SCK entrega Float32 NO intercalado (un plano por canal) y libwebrtc quiere
+	// Int16 intercalado a 48 kHz; el conversor tambien remuestrea y pasa mono
+	// o multicanal a estereo si algun dia llega otra cosa.
 	private func handleAudio(_ sampleBuffer: CMSampleBuffer) {
-		guard !audioDevice.muted,
+		guard sink.systemAudioEnabled,
 			let description = sampleBuffer.formatDescription?.audioStreamBasicDescription
 		else { return }
-		let frames = sampleBuffer.numSamples
-		guard frames > 0 else { return }
-		let channels = Int(description.mChannelsPerFrame)
-		let isFloat = description.mFormatFlags & kAudioFormatFlagIsFloat != 0
-		let isNonInterleaved = description.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0
-		var out = [Int16](repeating: 0, count: frames * 2)
-
+		let layout = PCMLayout(description)
+		if converter?.layout != layout { converter = PCMConverter(layout: layout) }
+		var pcm: [Int16] = []
 		try? sampleBuffer.withAudioBufferList { list, _ in
-			let buffers = list
-			func sample(_ channel: Int, _ frame: Int) -> Float {
-				let bufferIndex = isNonInterleaved ? min(channel, buffers.count - 1) : 0
-				let stride = isNonInterleaved ? 1 : channels
-				let offset = frame * stride + (isNonInterleaved ? 0 : min(channel, channels - 1))
-				guard let data = buffers[bufferIndex].mData else { return 0 }
-				if isFloat {
-					return data.assumingMemoryBound(to: Float.self)[offset]
-				} else {
-					return Float(data.assumingMemoryBound(to: Int16.self)[offset]) / 32768
-				}
-			}
-			for frame in 0..<frames {
-				for channel in 0..<2 {
-					let value = max(-1, min(1, sample(channel, frame)))
-					out[frame * 2 + channel] = Int16(value * 32767)
-				}
-			}
+			pcm = converter?.convert(list) ?? []
 		}
-		out.withUnsafeBufferPointer { pointer in
-			audioDevice.pushInterleavedInt16(pointer.baseAddress!, frameCount: UInt(frames), channels: 2)
-		}
+		sink.pushAudio(pcm)
 	}
 }
 
 /// SCStream con salida de tamaño FIJO: cambiar de fuente solo cambia el
-/// filtro (updateContentFilter); la fuente se escala dentro del lienzo con
-/// bandas negras, nunca se renegocia la resolucion.
+/// filtro (updateContentFilter); la fuente se coloca dentro del lienzo segun
+/// el modo de aspecto, con bandas negras donde sobre. El tamaño de salida solo
+/// cambia al renegociar con una PeerConnection nueva (`reconfigure`).
 @MainActor
 public final class ScreenCapture {
 	private var stream: SCStream?
 	private let output: StreamOutput
-	private let canvasWidth: Int
-	private let canvasHeight: Int
+	private var canvasWidth: Int
+	private var canvasHeight: Int
 	private var mode: CaptureMode
+	private var aspect: AspectMode
+	private var filter: SCContentFilter?
 	private let queue = DispatchQueue(label: "es.kagami.mac.capture", qos: .userInteractive)
 	// backgroundColor es unowned(unsafe): el CGColor tiene que vivir aparte.
 	private static let black = CGColor(gray: 0, alpha: 1)
 
 	public init(
-		engine: MediaEngine, mode: CaptureMode, onStopped: @escaping @Sendable (Error) -> Void
+		sink: MediaSink, canvasWidth: Int, canvasHeight: Int, mode: CaptureMode, aspect: AspectMode,
+		onStopped: @escaping @Sendable (Error) -> Void
 	) {
-		canvasWidth = engine.canvasWidth
-		canvasHeight = engine.canvasHeight
+		self.canvasWidth = canvasWidth
+		self.canvasHeight = canvasHeight
 		self.mode = mode
-		output = StreamOutput(injector: engine.injector, audioDevice: engine.audioDevice, onStop: onStopped)
+		self.aspect = aspect
+		output = StreamOutput(sink: sink, onStop: onStopped)
 	}
 
 	public var isRunning: Bool { stream != nil }
 
-	private func makeConfiguration() -> SCStreamConfiguration {
+	func makeConfiguration() -> SCStreamConfiguration {
 		let configuration = SCStreamConfiguration()
 		configuration.width = canvasWidth
 		configuration.height = canvasHeight
 		configuration.scalesToFit = true
-		configuration.preservesAspectRatio = true
 		configuration.backgroundColor = Self.black
 		configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(mode.framesPerSecond))
 		// NV12: entra tal cual al encoder de VideoToolbox, sin conversion.
@@ -138,11 +117,28 @@ public final class ScreenCapture {
 		configuration.excludesCurrentProcessAudio = true
 		configuration.sampleRate = 48000
 		configuration.channelCount = 2
+		applyAspect(to: configuration)
 		return configuration
+	}
+
+	// Reencuadre en el origen (ver AspectGeometry): sourceRect recorta la
+	// fuente y destinationRect la coloca en el lienzo. Con auto se deja el
+	// comportamiento por defecto de SCK (contain), que ya estaba verificado.
+	private func applyAspect(to configuration: SCStreamConfiguration) {
+		guard aspect != .auto, let size = filter?.contentRect.size, size.width > 0, size.height > 0 else {
+			configuration.preservesAspectRatio = true
+			return
+		}
+		let layout = AspectGeometry.layout(
+			mode: aspect, canvas: CGSize(width: canvasWidth, height: canvasHeight), source: size)
+		configuration.preservesAspectRatio = false
+		configuration.sourceRect = layout.sourceRect
+		configuration.destinationRect = layout.destinationRect
 	}
 
 	public func start(filter: SCContentFilter) async throws {
 		await stop()
+		self.filter = filter
 		let stream = SCStream(filter: filter, configuration: makeConfiguration(), delegate: output)
 		try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: queue)
 		try stream.addStreamOutput(output, type: .audio, sampleHandlerQueue: queue)
@@ -153,11 +149,27 @@ public final class ScreenCapture {
 	/// Cambio de fuente en vivo: mismo stream, mismo tamaño de salida.
 	public func update(filter: SCContentFilter) async throws {
 		guard let stream else { return try await start(filter: filter) }
+		self.filter = filter
 		try await stream.updateContentFilter(filter)
+		// El recorte depende del tamaño de la fuente nueva.
+		if aspect != .auto { try await stream.updateConfiguration(makeConfiguration()) }
 	}
 
 	public func setMode(_ newMode: CaptureMode) async {
 		mode = newMode
+		try? await stream?.updateConfiguration(makeConfiguration())
+	}
+
+	public func setAspect(_ newAspect: AspectMode) async {
+		aspect = newAspect
+		try? await stream?.updateConfiguration(makeConfiguration())
+	}
+
+	/// Nuevo tamaño de salida. Solo se llama junto con una PeerConnection
+	/// nueva: cambiar el tamaño de un stream en curso congela la tele.
+	public func reconfigure(canvasWidth: Int, canvasHeight: Int) async {
+		self.canvasWidth = canvasWidth
+		self.canvasHeight = canvasHeight
 		try? await stream?.updateConfiguration(makeConfiguration())
 	}
 

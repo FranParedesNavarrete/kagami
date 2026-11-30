@@ -22,15 +22,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.2.1</string>
+	<string>0.2.2</string>
 	<key>CFBundleVersion</key>
-	<string>3</string>
+	<string>4</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>kagami reads the audio input you choose (for example BlackHole) to send the sound of your Mac to the TV.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>kagami captures your screen and system audio to show them on your TV.</string>
 </dict>

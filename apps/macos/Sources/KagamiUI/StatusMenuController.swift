@@ -67,7 +67,20 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 	private var bitrateItems: [BitrateCeiling: ActionMenuItem] = [:]
 	private var codecItems: [VideoCodecChoice: ActionMenuItem] = [:]
 
-	private let audioItem: ActionMenuItem
+	// Aspecto
+	let aspectItem = NSMenuItem()
+	let aspectMenu = NSMenu()
+	private var aspectItems: [AspectMode: ActionMenuItem] = [:]
+
+	// Audio
+	let audioItem = NSMenuItem()
+	let audioMenu = NSMenu()
+	private let systemAudioItem: ActionMenuItem
+	private let noAudioItem: ActionMenuItem
+	private let noDevicesItem = NSMenuItem()
+	private var audioDeviceItems: [ActionMenuItem] = []
+	private var audioSignature: [String] = []
+	private var audioDirty = false
 
 	public init(session: SenderSession, windows: WindowCoordinator) {
 		self.session = session
@@ -90,9 +103,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 			session.setExtraScreen(!session.isExtraScreenOn)
 		}
 		chooseWindowItem = ActionMenuItem(title: String(localized: "Choose window or app…")) { session.chooseWindowOrApp() }
-		audioItem = ActionMenuItem(title: String(localized: "Include system audio")) {
-			session.settings.includeSystemAudio.toggle()
+		systemAudioItem = ActionMenuItem(title: String(localized: "System audio (built-in)")) {
+			session.settings.audioSource = .system
 		}
+		noAudioItem = ActionMenuItem(title: String(localized: "No audio")) { session.settings.audioSource = .none }
 		super.init()
 
 		menu.autoenablesItems = false
@@ -101,6 +115,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		shareMenu.delegate = self
 		qualityMenu.autoenablesItems = false
 		qualityMenu.delegate = self
+		aspectMenu.autoenablesItems = false
+		aspectMenu.delegate = self
+		audioMenu.autoenablesItems = false
+		audioMenu.delegate = self
 		buildMenu()
 		statusItem.menu = menu
 		statusItem.button?.setAccessibilityLabel("kagami")
@@ -127,7 +145,15 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		menu.addItem(qualityItem)
 		buildQualityMenu()
 
+		aspectItem.title = String(localized: "Aspect")
+		aspectItem.submenu = aspectMenu
+		menu.addItem(aspectItem)
+		buildAspectMenu()
+
+		audioItem.title = String(localized: "Audio")
+		audioItem.submenu = audioMenu
 		menu.addItem(audioItem)
+		buildAudioMenu()
 		menu.addItem(.separator())
 		menu.addItem(
 			ActionMenuItem(title: String(localized: "Open kagami in browser")) { [windows] in
@@ -183,6 +209,50 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 			codecItems[codec] = item
 			qualityMenu.addItem(item)
 		}
+	}
+
+	private func buildAspectMenu() {
+		for mode in AspectMode.menuOrder {
+			let item = ActionMenuItem(title: mode.label) { [session] in session.settings.aspect = mode }
+			aspectItems[mode] = item
+			aspectMenu.addItem(item)
+		}
+	}
+
+	private func buildAudioMenu() {
+		audioMenu.addItem(sectionHeader(String(localized: "Audio source")))
+		audioMenu.addItem(systemAudioItem)
+		audioMenu.addItem(noAudioItem)
+		audioMenu.addItem(.separator())
+		audioMenu.addItem(sectionHeader(String(localized: "Input devices")))
+		noDevicesItem.title = String(localized: "No input devices found")
+		noDevicesItem.isEnabled = false
+		audioMenu.addItem(noDevicesItem)
+		rebuildAudioDeviceItems()
+	}
+
+	/// Como las pantallas: solo con el menu cerrado, porque tocar la lista con
+	/// el submenu abierto lo haria saltar.
+	private func rebuildAudioDeviceItems() {
+		for item in audioDeviceItems { audioMenu.removeItem(item) }
+		let anchor = audioMenu.index(of: noDevicesItem)
+		var entries: [(uid: String, title: String, available: Bool)] = session.audioDevices.map { ($0.uid, $0.name, true) }
+		// El dispositivo elegido sigue en la lista aunque no este conectado.
+		if case .device(let uid, let name) = session.settings.audioSource, !entries.contains(where: { $0.uid == uid }) {
+			entries.append((uid, String(localized: "\(name) (not connected)"), false))
+		}
+		audioDeviceItems = entries.enumerated().map { offset, entry in
+			let name = session.audioDevices.first { $0.uid == entry.uid }?.name ?? entry.title
+			let item = ActionMenuItem(title: entry.title) { [session] in
+				session.settings.audioSource = .device(uid: entry.uid, name: name)
+			}
+			item.representedObject = entry.uid
+			audioMenu.insertItem(item, at: anchor + offset)
+			return item
+		}
+		noDevicesItem.isHidden = !entries.isEmpty
+		audioSignature = entries.map(\.uid)
+		audioDirty = false
 	}
 
 	private func sectionHeader(_ title: String) -> NSMenuItem { NSMenuItem.sectionHeader(title: title) }
@@ -251,6 +321,14 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		pickedSelectionItem.state = source == .picked ? .on : .off
 		extraToggleItem.state = extraOn ? .on : .off
 
+		let audioIDs = session.audioDevices.map(\.uid) + [settings.audioSource.deviceUID].compactMap { $0 }
+		if Set(audioIDs) != Set(audioSignature) { audioDirty = true }
+		if audioDirty, openMenus == 0 { rebuildAudioDeviceItems() }
+		systemAudioItem.state = settings.audioSource == .system ? .on : .off
+		noAudioItem.state = settings.audioSource == .none ? .on : .off
+		for item in audioDeviceItems { item.state = settings.audioSource.deviceUID == item.representedObject as? String ? .on : .off }
+		for (mode, item) in aspectItems { item.state = settings.aspect == mode ? .on : .off }
+
 		let canChangeFixed = session.canChangeSessionFixedSettings
 		for (mode, item) in modeItems { item.state = settings.mode == mode ? .on : .off }
 		for (preset, item) in resolutionItems {
@@ -265,7 +343,6 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 			item.state = settings.codec == codec ? .on : .off
 			item.isEnabled = canChangeFixed
 		}
-		audioItem.state = settings.includeSystemAudio ? .on : .off
 
 		let variant = MenuBarIcon.variant(for: phase)
 		if variant != currentIconVariant {
@@ -297,7 +374,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 
 	public func menuDidClose(_ menu: NSMenu) {
 		openMenus = max(0, openMenus - 1)
-		if openMenus == 0, displaysDirty { apply() }
+		if openMenus == 0, displaysDirty || audioDirty { apply() }
 	}
 
 	public func menuNeedsUpdate(_ menu: NSMenu) {
@@ -305,6 +382,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		// refrescar las pantallas y el titulo del bitrate.
 		if menu === self.menu {
 			session.refreshDisplays()
+			session.refreshAudioDevices()
 			if openMenus == 0 { apply() }
 		}
 	}
