@@ -21,6 +21,7 @@ await page.addInitScript(() => {
 	window.__pcCount = 0;
 	window.__offerIds = [];
 	const Original = window.RTCPeerConnection;
+	// biome-ignore lint/complexity/useArrowFunction: la pagina la invoca con `new`, y una flecha no es construible
 	window.RTCPeerConnection = function (...args) {
 		window.__pcCount += 1;
 		const pc = new Original(...args);
@@ -103,7 +104,9 @@ while (Date.now() < deadline) {
 		const label = `${sample.width}x${sample.height}`;
 		if (sizes.at(-1) !== label) {
 			sizes.push(label);
-			timeline.push(`${Math.round((Date.now() - (deadline - seconds * 1000)) / 1000)}s:${label}`);
+			timeline.push(
+				`${Math.round((Date.now() - (deadline - seconds * 1000)) / 1000)}s:${label}`,
+			);
 		}
 		result = {
 			width: sample.width,
