@@ -1,102 +1,52 @@
 #import "KagamiAudioBridge.h"
+#import "KGMRTCAudioDevice.h"
 
 #import <AudioToolbox/AudioToolbox.h>
 #import <mach/mach_time.h>
 
-// Copia de sdk/objc/base/RTCAudioDevice.h de libwebrtc (BSD, The WebRTC
-// project authors). Las cabeceras del binario de stasel/WebRTC solo
-// declaran el protocolo hacia delante, aunque el binario lo implementa:
-// los selectores se verificaron con `strings` sobre WebRTC.framework.
-typedef OSStatus (^KGMGetPlayoutDataBlock)(
-    AudioUnitRenderActionFlags *_Nonnull actionFlags,
-    const AudioTimeStamp *_Nonnull timestamp, NSInteger inputBusNumber,
-    UInt32 frameCount, AudioBufferList *_Nonnull outputData);
-
-typedef OSStatus (^KGMRenderRecordedDataBlock)(
-    AudioUnitRenderActionFlags *_Nonnull actionFlags,
-    const AudioTimeStamp *_Nonnull timestamp, NSInteger inputBusNumber,
-    UInt32 frameCount, AudioBufferList *_Nonnull inputData,
-    void *_Nullable renderContext);
-
-typedef OSStatus (^KGMDeliverRecordedDataBlock)(
-    AudioUnitRenderActionFlags *_Nonnull actionFlags,
-    const AudioTimeStamp *_Nonnull timestamp, NSInteger inputBusNumber,
-    UInt32 frameCount, const AudioBufferList *_Nullable inputData,
-    void *_Nullable renderContext,
-    NS_NOESCAPE KGMRenderRecordedDataBlock _Nullable renderBlock);
-
-@protocol RTCAudioDeviceDelegate <NSObject>
-@property(readonly, nonnull) KGMGetPlayoutDataBlock getPlayoutData;
-@property(readonly, nonnull) KGMDeliverRecordedDataBlock deliverRecordedData;
-@property(readonly) double preferredInputSampleRate;
-@property(readonly) NSTimeInterval preferredInputIOBufferDuration;
-@property(readonly) double preferredOutputSampleRate;
-@property(readonly) NSTimeInterval preferredOutputIOBufferDuration;
-- (void)notifyAudioInputParametersChange;
-- (void)notifyAudioOutputParametersChange;
-- (void)notifyAudioInputInterrupted;
-- (void)notifyAudioOutputInterrupted;
-- (void)dispatchAsync:(dispatch_block_t)block;
-- (void)dispatchSync:(dispatch_block_t)block;
-@end
-
-@protocol RTCAudioDevice <NSObject>
-@property(readonly) double deviceInputSampleRate;
-@property(readonly) NSTimeInterval inputIOBufferDuration;
-@property(readonly) NSInteger inputNumberOfChannels;
-@property(readonly) NSTimeInterval inputLatency;
-@property(readonly) double deviceOutputSampleRate;
-@property(readonly) NSTimeInterval outputIOBufferDuration;
-@property(readonly) NSInteger outputNumberOfChannels;
-@property(readonly) NSTimeInterval outputLatency;
-@property(readonly) BOOL isInitialized;
-- (BOOL)initializeWithDelegate:(id<RTCAudioDeviceDelegate>)delegate;
-- (BOOL)terminateDevice;
-@property(readonly) BOOL isPlayoutInitialized;
-- (BOOL)initializePlayout;
-@property(readonly) BOOL isPlaying;
-- (BOOL)startPlayout;
-- (BOOL)stopPlayout;
-@property(readonly) BOOL isRecordingInitialized;
-- (BOOL)initializeRecording;
-@property(readonly) BOOL isRecording;
-- (BOOL)startRecording;
-- (BOOL)stopRecording;
-@end
-
 // 48 kHz estereo, tramas de 10 ms (lo que espera el AudioDeviceBuffer).
 static const NSUInteger kChannels = 2;
 static const NSUInteger kFramesPer10ms = 480;
-// Un segundo de margen; por encima de ~100 ms acumulados se recorta para
-// no acumular latencia si ScreenCaptureKit va por delante del reloj.
-static const NSUInteger kRingFrames = 48000;
-static const NSUInteger kMaxBufferedFrames = 4800;
-static const NSUInteger kTrimToFrames = 1920;
+static const uint64_t kChunkNs = 10 * NSEC_PER_MSEC;
+// 60 ms de colchon: ScreenCaptureKit entrega bloques de ~21 ms (1024
+// tramas) con jitter; con menos, cada hueco de llegada se oye como un corte.
+static const NSUInteger kTargetBufferFrames = 2880;
+// Si el hilo del bombeo se retrasa mas de esto se reajusta el reloj en vez
+// de soltar una rafaga de chunks.
+static const uint64_t kMaxCatchUpChunks = 6;
 
 @interface KGMSystemAudioDevice () <RTCAudioDevice> {
-  NSLock *_lock;
-  int16_t *_ring;
-  NSUInteger _ringRead;
-  NSUInteger _ringCount;
+  KGMJitterRing *_ring;
   id<RTCAudioDeviceDelegate> _delegate;
   dispatch_queue_t _pumpQueue;
   dispatch_source_t _timer;
   Float64 _sampleTime;
+  uint64_t _pumpStartNs;
+  uint64_t _chunksDelivered;
+  uint64_t _lastDeliveryNs;
+  mach_timebase_info_data_t _timebase;
   BOOL _initialized;
   BOOL _playoutInitialized;
   BOOL _playing;
   BOOL _recordingInitialized;
   BOOL _recording;
   volatile int64_t _delivered;
+  volatile uint64_t _latePumpTicks;
+  volatile uint64_t _maxPumpGapNs;
+  BOOL _muted;
+  BOOL _legacyFrameCount;
+  void (^_tap)(const int16_t *, NSUInteger);
 }
 @end
 
 @implementation KGMSystemAudioDevice
 
+- (BOOL)muted { return __atomic_load_n(&_muted, __ATOMIC_RELAXED); }
+
 - (instancetype)init {
   if ((self = [super init])) {
-    _lock = [NSLock new];
-    _ring = calloc(kRingFrames * kChannels, sizeof(int16_t));
+    _ring = [[KGMJitterRing alloc] initWithTargetFrames:kTargetBufferFrames];
+    mach_timebase_info(&_timebase);
     _pumpQueue = dispatch_queue_create(
         "es.kagami.mac.audio-pump",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
@@ -104,61 +54,68 @@ static const NSUInteger kTrimToFrames = 1920;
   return self;
 }
 
-- (void)dealloc {
-  free(_ring);
+- (void)setMuted:(BOOL)muted {
+  __atomic_store_n(&_muted, muted, __ATOMIC_RELAXED);
+  if (muted) [_ring reset];
 }
 
-#pragma mark - Entrada desde ScreenCaptureKit
+#pragma mark - Entrada desde la fuente de audio
 
 - (void)pushInterleavedInt16:(const int16_t *)samples
                   frameCount:(NSUInteger)frameCount
                     channels:(NSUInteger)channels {
   if (self.muted || channels == 0 || frameCount == 0) return;
-  [_lock lock];
-  for (NSUInteger i = 0; i < frameCount; i++) {
-    if (_ringCount == kRingFrames) {  // lleno: se descarta lo mas viejo
-      _ringRead = (_ringRead + 1) % kRingFrames;
-      _ringCount--;
-    }
-    NSUInteger write = (_ringRead + _ringCount) % kRingFrames;
-    int16_t left = samples[i * channels];
-    int16_t right = channels > 1 ? samples[i * channels + 1] : left;
-    _ring[write * kChannels] = left;
-    _ring[write * kChannels + 1] = right;
-    _ringCount++;
+  if (channels == kChannels) {
+    [_ring pushInterleavedInt16:samples frameCount:frameCount];
+    return;
   }
-  [_lock unlock];
+  // Mono (o mas de dos canales): se lleva a estereo con los dos primeros.
+  int16_t *stereo = malloc(frameCount * kChannels * sizeof(int16_t));
+  for (NSUInteger i = 0; i < frameCount; i++) {
+    int16_t left = samples[i * channels];
+    stereo[i * kChannels] = left;
+    stereo[i * kChannels + 1] = channels > 1 ? samples[i * channels + 1] : left;
+  }
+  [_ring pushInterleavedInt16:stereo frameCount:frameCount];
+  free(stereo);
 }
 
-// Rellena `out` con 480 tramas; silencio si no hay datos suficientes.
-- (void)popChunk:(int16_t *)out {
-  [_lock lock];
-  if (_ringCount > kMaxBufferedFrames) {
-    NSUInteger drop = _ringCount - kTrimToFrames;
-    _ringRead = (_ringRead + drop) % kRingFrames;
-    _ringCount -= drop;
-  }
-  NSUInteger available = MIN(_ringCount, kFramesPer10ms);
-  for (NSUInteger i = 0; i < available; i++) {
-    NSUInteger read = (_ringRead + i) % kRingFrames;
-    out[i * kChannels] = _ring[read * kChannels];
-    out[i * kChannels + 1] = _ring[read * kChannels + 1];
-  }
-  _ringRead = (_ringRead + available) % kRingFrames;
-  _ringCount -= available;
-  [_lock unlock];
-  if (available < kFramesPer10ms) {
-    memset(out + available * kChannels, 0, (kFramesPer10ms - available) * kChannels * sizeof(int16_t));
-  }
+- (void)resetBuffer { [_ring reset]; }
+
+- (void)useLegacyBufferingForComparison {
+  _ring = [[KGMJitterRing alloc] initWithTargetFrames:kTargetBufferFrames legacy:YES];
+}
+
+- (void)useLegacyFrameCountForComparison {
+  _legacyFrameCount = YES;
+}
+
+- (void)startStandaloneWithTap:(void (^)(const int16_t *, NSUInteger))tap {
+  _tap = [tap copy];
+  _recording = YES;
+  [self startPump];
+}
+
+- (void)stopStandalone {
+  _recording = NO;
+  [self stopPump];
+  _tap = nil;
 }
 
 #pragma mark - Bombeo hacia libwebrtc
 
+- (uint64_t)nowNs {
+  return mach_absolute_time() * _timebase.numer / _timebase.denom;
+}
+
 - (void)startPump {
+  _pumpStartNs = [self nowNs];
+  _chunksDelivered = 0;
+  _lastDeliveryNs = 0;
   _timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, _pumpQueue);
   dispatch_source_set_timer(_timer, dispatch_time(DISPATCH_TIME_NOW, 0), 10 * NSEC_PER_MSEC, 1 * NSEC_PER_MSEC);
   __weak KGMSystemAudioDevice *weakSelf = self;
-  dispatch_source_set_event_handler(_timer, ^{ [weakSelf deliverChunk]; });
+  dispatch_source_set_event_handler(_timer, ^{ [weakSelf pumpTick]; });
   dispatch_resume(_timer);
 }
 
@@ -169,11 +126,40 @@ static const NSUInteger kTrimToFrames = 1920;
   }
 }
 
+// libdispatch junta los disparos perdidos de un timer en uno solo, asi que
+// contar un chunk por disparo comprimiria el audio bajo carga. Se entregan
+// los chunks que el reloj monotono dice que ya tocan.
+- (void)pumpTick {
+  if ((!_delegate && !_tap) || !_recording) return;
+  uint64_t elapsed = [self nowNs] - _pumpStartNs;
+  uint64_t due = elapsed / kChunkNs + 1;
+  if (due > _chunksDelivered + kMaxCatchUpChunks) {
+    __atomic_fetch_add(&_latePumpTicks, 1, __ATOMIC_RELAXED);
+    _chunksDelivered = due - 1;
+  }
+  while (_chunksDelivered < due) {
+    _chunksDelivered++;
+    [self deliverChunk];
+  }
+}
+
 - (void)deliverChunk {
   id<RTCAudioDeviceDelegate> delegate = _delegate;
-  if (!delegate || !_recording) return;
+  if ((!delegate && !_tap) || !_recording) return;
+  uint64_t now = [self nowNs];
+  if (_lastDeliveryNs != 0) {
+    uint64_t gap = now - _lastDeliveryNs;
+    if (gap > _maxPumpGapNs) _maxPumpGapNs = gap;
+    if (gap > 15 * NSEC_PER_MSEC) __atomic_fetch_add(&_latePumpTicks, 1, __ATOMIC_RELAXED);
+  }
+  _lastDeliveryNs = now;
+
   int16_t chunk[480 * 2];
-  [self popChunk:chunk];
+  [_ring popChunk:chunk frames:kFramesPer10ms];
+  if (_tap) {
+    _tap(chunk, kFramesPer10ms);
+    return;
+  }
 
   AudioBufferList list;
   list.mNumberBuffers = 1;
@@ -189,7 +175,12 @@ static const NSUInteger kTrimToFrames = 1920;
   stamp.mFlags = kAudioTimeStampSampleTimeValid | kAudioTimeStampHostTimeValid;
   _sampleTime += kFramesPer10ms;
 
-  OSStatus status = delegate.deliverRecordedData(&flags, &stamp, 1, (UInt32)kFramesPer10ms, &list, NULL, nil);
+  // El ADM de libwebrtc (objc_audio_device) copia `frameCount` ELEMENTOS Int16
+  // del buffer, no tramas: con estereo intercalado hay que pasar tramas x
+  // canales. Pasando 480 solo llegaba al codificador la primera mitad de cada
+  // chunk de 10 ms (5 ms de audio y 5 ms de hueco), de ahi el sonido robotico.
+  UInt32 elements = _legacyFrameCount ? (UInt32)kFramesPer10ms : (UInt32)(kFramesPer10ms * kChannels);
+  OSStatus status = delegate.deliverRecordedData(&flags, &stamp, 1, elements, &list, NULL, nil);
   if (status == noErr) {
     __atomic_fetch_add(&_delivered, (int64_t)kFramesPer10ms, __ATOMIC_RELAXED);
   }
@@ -197,6 +188,19 @@ static const NSUInteger kTrimToFrames = 1920;
 
 - (uint64_t)deliveredFrames {
   return (uint64_t)__atomic_load_n(&_delivered, __ATOMIC_RELAXED);
+}
+
+- (uint64_t)underruns { return _ring.underruns; }
+- (uint64_t)trims { return _ring.trims; }
+- (NSUInteger)bufferedFrames { return _ring.bufferedFrames; }
+- (double)maxPumpGapMs { return (double)__atomic_load_n(&_maxPumpGapNs, __ATOMIC_RELAXED) / 1e6; }
+- (uint64_t)latePumpTicks { return __atomic_load_n(&_latePumpTicks, __ATOMIC_RELAXED); }
+
+- (NSString *)diagnosticsSummary {
+  return [NSString stringWithFormat:
+      @"underruns=%llu trims=%llu (dropped %llu frames) silentChunks=%llu buffered=%lu frames, pump max gap=%.1f ms, late ticks=%llu",
+      _ring.underruns, _ring.trims, _ring.trimmedFrames, _ring.silentChunks,
+      (unsigned long)_ring.bufferedFrames, self.maxPumpGapMs, self.latePumpTicks];
 }
 
 #pragma mark - RTCAudioDevice
@@ -256,7 +260,7 @@ static const NSUInteger kTrimToFrames = 1920;
 RTC_OBJC_TYPE(RTCPeerConnectionFactory) *KGMMakePeerConnectionFactory(
     id<RTC_OBJC_TYPE(RTCVideoEncoderFactory)> encoderFactory,
     id<RTC_OBJC_TYPE(RTCVideoDecoderFactory)> decoderFactory,
-    KGMSystemAudioDevice *audioDevice) {
+    id audioDevice) {
   return [[RTC_OBJC_TYPE(RTCPeerConnectionFactory) alloc]
       initWithEncoderFactory:encoderFactory
               decoderFactory:decoderFactory
