@@ -1,6 +1,7 @@
 # Cambios
 
 ## 2026-11-30
+- **macos**: `build-app.sh` da de baja en LaunchServices sus copias temporales y la de `build/`, que llenaban el lanzador de apps de «kagami» duplicados
 - **macos**: firma estable con un certificado local (`scripts/setup-signing.sh`) para que el permiso de Grabacion de pantalla sobreviva a cada build; la comprobacion del permiso ya no se fia solo de `CGPreflightScreenCaptureAccess`
 - **macos**: version 0.2.1
 - **macos**: arreglados los submenus que parpadeaban y se cerraban: el menu pasa de `MenuBarExtra` a `NSStatusItem` + `NSMenu` que se construye una vez y actualiza los items en su sitio con cada tick de estadisticas

@@ -12,7 +12,15 @@ OUT_DIR="${KAGAMI_OUT_DIR:-$ROOT/build}"
 # carpeta sincronizada (iCloud/File Provider), el sistema pega xattr a los
 # directorios del bundle y codesign los rechaza como "detritus".
 STAGE=$(mktemp -d)
-trap 'rm -rf "$STAGE"' EXIT
+# LaunchServices registra cada bundle que ve, incluidas estas copias
+# temporales: sin darlas de baja, el lanzador de apps acumula un "kagami"
+# fantasma por cada build. Solo debe quedar el de /Applications.
+LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+cleanup() {
+	"$LSREGISTER" -u "$STAGE/kagami.app" 2>/dev/null || true
+	rm -rf "$STAGE"
+}
+trap cleanup EXIT
 APP="$STAGE/kagami.app"
 
 swift build -c release --product KagamiMac
@@ -61,5 +69,6 @@ mkdir -p "$OUT_DIR"
 rm -rf "$OUT_DIR/kagami.app"
 ditto --noextattr --noqtn "$APP" "$OUT_DIR/kagami.app"
 codesign --verify --verbose=1 "$OUT_DIR/kagami.app"
+"$LSREGISTER" -u "$OUT_DIR/kagami.app" 2>/dev/null || true
 
 echo "Listo: $OUT_DIR/kagami.app"
