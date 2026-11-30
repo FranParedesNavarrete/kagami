@@ -7,4 +7,5 @@
 - **macos**: nueva app nativa de barra de menus (ScreenCaptureKit + WebRTC con H.264 por VideoToolbox), con cambio de contenido en vivo, modo pelicula, audio del sistema y empaquetado `.app`/`.dmg`
 - **macos**: paquete `KagamiVirtualDisplay` para usar la tele como pantalla extra (CGVirtualDisplay)
 - **infra**: `apps/macos` fuera del contexto de Docker; Biome ignora la salida de compilacion de Swift
+- **macos**: version 0.2.0, publicada como `kagami-0.2.0.dmg` en la release v0.2.0
 - **docs**: SPECS.md §6.1, ronda 5 de docs/webrtc-quality.md y README de la app de macOS
