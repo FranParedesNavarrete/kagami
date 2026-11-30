@@ -21,6 +21,7 @@ BIN_DIR=$(swift build -c release --show-bin-path)
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/KagamiMac" "$APP/Contents/MacOS/KagamiMac"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 for lproj in Resources/*.lproj; do
 	cp -R "$lproj" "$APP/Contents/Resources/"
 done

@@ -13,6 +13,8 @@
 	<string>KagamiMac</string>
 	<key>CFBundleIdentifier</key>
 	<string>es.kagami.mac</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleName</key>
 	<string>kagami</string>
 	<key>CFBundleDisplayName</key>

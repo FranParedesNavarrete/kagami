@@ -65,6 +65,14 @@ public final class SenderSession {
 
 	public var isExtraScreenOn: Bool { virtualDisplay != nil }
 
+	#if DEBUG
+		/// Solo para tests de UI: fija fase y estadisticas sin abrir una sesion real.
+		public func setStateForTesting(phase: SessionPhase, stats: StreamStats) {
+			self.phase = phase
+			self.stats = stats
+		}
+	#endif
+
 	/// Solo para pruebas: sustituye a ScreenCaptureKit por una fuente de
 	/// frames sintetica (y salta el permiso de grabacion de pantalla).
 	public var syntheticMediaSource: (@MainActor (MediaEngine) -> Void)?

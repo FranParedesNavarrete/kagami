@@ -30,14 +30,16 @@ let package = Package(
 				.product(name: "KagamiVirtualDisplay", package: "KagamiVirtualDisplay"),
 			]
 		),
-		.executableTarget(
-			name: "KagamiMac",
+		// Menu de barra, ventanas y delegado de la app; en libreria para poder testearlo.
+		.target(
+			name: "KagamiUI",
 			dependencies: [
 				"KagamiCore",
 				"KagamiMedia",
 				.product(name: "KagamiVirtualDisplay", package: "KagamiVirtualDisplay"),
 			]
 		),
+		.executableTarget(name: "KagamiMac", dependencies: ["KagamiUI"]),
 		// Cliente de humo: une una sala real por WS y envia una oferta,
 		// sin captura ni WebRTC. Solo para verificar la interoperabilidad.
 		.executableTarget(name: "kagami-smoke", dependencies: ["KagamiCore"]),
@@ -52,5 +54,6 @@ let package = Package(
 			]
 		),
 		.testTarget(name: "KagamiCoreTests", dependencies: ["KagamiCore"]),
+		.testTarget(name: "KagamiUITests", dependencies: ["KagamiUI", "KagamiCore", "KagamiMedia"]),
 	]
 )

@@ -81,8 +81,9 @@ Open kagami in browser · Settings… (servidor, abrir al iniciar sesion) · Qui
 ```
 
 UI en ingles con traduccion al español en `Resources/es.lproj/Localizable.strings`
-(las claves son el texto en ingles). El menu es `MenuBarExtra` de estilo `.menu`
-(submenus nativos); el campo del codigo vive en una ventana aparte porque un menu
+(las claves son el texto en ingles). El menu es un `NSStatusItem` + `NSMenu` (`StatusMenuController`):
+se construye una vez y los cambios de estado mutan los items en su sitio, porque
+reconstruirlo con un submenu abierto lo cierra; el campo del codigo vive en una ventana aparte porque un menu
 no admite campos de texto. **Atajo global**: no implementado (sin dependencias
 nuevas; queda como mejora).
 
@@ -104,7 +105,8 @@ Sources/
     MediaEngine.swift        fabrica libwebrtc, MirrorPeer (codecs, parametros, ICE, stats)
     ScreenCapture.swift      SCStream de tamaño fijo, updateContentFilter, selector del sistema
     EncoderFactory.swift     nivel H.264 (ver abajo)
-  KagamiMac/         app SwiftUI de barra de menus
+  KagamiUI/          menu de barra (AppKit), ventanas SwiftUI y delegado; testeable
+  KagamiMac/         ejecutable minimo que arranca KagamiUI
   kagami-smoke/      cliente de humo de señalizacion (solo verificacion)
   kagami-selftest/   prueba en proceso de la tuberia de medios (solo verificacion)
 Packages/KagamiVirtualDisplay/   pantalla virtual (otro paquete; esta app solo consume su contrato)

@@ -54,11 +54,10 @@
 /* Ventanas */
 "Connect to TV" = "Conectar con la tele";
 "kagami Settings" = "Ajustes de kagami";
-"Enter the code shown on the TV" = "Introduce el código que muestra la tele";
-"Room code" = "Código de sala";
-"Set the server address in Settings first." = "Primero indica la dirección del servidor en Ajustes.";
-"Open Settings…" = "Abrir Ajustes…";
-"Connect" = "Conectar";
+"Connect to a screen" = "Conectar con una pantalla";
+"Type the 4-character code shown on your TV" = "Escribe el código de 4 caracteres que muestra tu tele";
+"Set the server address first" = "Primero indica la dirección del servidor";
+"Press Esc to cancel" = "Pulsa Esc para cancelar";
 "Server address" = "Dirección del servidor";
 "That does not look like a valid address." = "Esa dirección no parece válida.";
 "The same address you open on the TV. Without a scheme, https is assumed." = "La misma dirección que abres en la tele. Sin esquema se asume https.";
