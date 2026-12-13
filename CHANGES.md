@@ -1,6 +1,7 @@
 # Cambios
 
 ## 2026-12-13
+- **macos**: version 0.2.3
 - **macos**: ajuste «Mostrar el cursor» (por defecto activado) en Ajustes y en Compartir; sustituye al cursor ligado al modo (que en Película lo ocultaba) y se aplica en vivo con `SCStream.updateConfiguration`, sin reconectar
 - **macos**: «Silenciar el audio en este Mac» (con audio del sistema, macOS 14.2+): un process tap de Core Audio con `mutedWhenTapped` captura el audio del sistema y lo silencia en las salidas locales, así solo suena en la tele; sustituye al audio de ScreenCaptureKit mientras está activo (nunca las dos fuentes a la vez), se cambia en vivo y se destruye al pausar, parar, desconectar o salir; si falla o falta el permiso, aviso y vuelta al audio normal. Nuevo `NSAudioCaptureUsageDescription`
 - **macos**: `kagami-selftest --tap-test` y `--cursor-test` verifican el tap (nivel entregado, sin tap ni aggregate device tras parar) y el cursor en vivo con ScreenCaptureKit real; `--room` admite `--mute-local` y `--mute-toggle-at`
