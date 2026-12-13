@@ -1,3 +1,4 @@
+import AudioToolbox
 import CoreVideo
 import Foundation
 import KagamiAudioBridge
@@ -345,6 +346,11 @@ if let roomIndex = args.firstIndex(of: "--room"), args.count > roomIndex + 2 {
 	// --aspect-sweep <fichero>: recorre los cinco modos y anota cada uno en el
 	// fichero marcador cuando ya esta aplicado (la tele saca una captura).
 	let sweepMarker = args.firstIndex(of: "--aspect-sweep").map { args[$0 + 1] }
+	// --mute-local: arranca con "silenciar en este Mac"; --mute-toggle-at N lo
+	// apaga a los N s y lo vuelve a encender a los N+3 s (en vivo).
+	if args.contains("--mute-local") { session.settings.muteLocalAudio = true }
+	let muteToggleAt = args.firstIndex(of: "--mute-toggle-at").flatMap { Int(args[$0 + 1]) }
+	let tapsBeforeRoom = hardwareObjects(kAudioHardwarePropertyTapList).count
 	session.connect(code: code, serverURL: server)
 	if let sweepMarker {
 		while session.phase != .sharing(code: code) { try? await Task.sleep(for: .milliseconds(200)) }
@@ -370,20 +376,32 @@ if let roomIndex = args.firstIndex(of: "--room"), args.count > roomIndex + 2 {
 			print("-- switching aspect to \(aspectTo.rawValue) while sharing")
 			session.settings.aspect = aspectTo
 		}
+		if let muteToggleAt, second == muteToggleAt {
+			print("-- turning mute off while sharing")
+			session.settings.muteLocalAudio = false
+		}
+		if let muteToggleAt, second == muteToggleAt + 3 {
+			print("-- turning mute on while sharing")
+			session.settings.muteLocalAudio = true
+		}
 		if second == dropAt {
 			print("-- dropping the signaling socket abnormally")
 			session.simulateSignalingDrop()
 		}
 		try? await Task.sleep(for: .seconds(1))
-		print("t=\(second + 1)s phase=\(session.phase) stats=\(session.stats.summary)")
+		let tapInfo = args.contains("--mute-local") ? " muted=\(session.isLocalAudioMuted) taps=\(hardwareObjects(kAudioHardwarePropertyTapList).count) notice=\(String(describing: session.notice))" : ""
+		print("t=\(second + 1)s phase=\(session.phase) stats=\(session.stats.summary)\(tapInfo)")
 	}
 	let sharing = session.phase == .sharing(code: code)
 	feeder?.stop()
 	session.setExtraScreen(false)
 	session.stop()
 	try? await Task.sleep(for: .seconds(1))
-	print(sharing ? "ROOM PASS: sharing" : "ROOM FAIL: phase=\(session.phase)")
-	exit(sharing ? 0 : 1)
+	let tapsAfterRoom = hardwareObjects(kAudioHardwarePropertyTapList).count
+	let tapClean = tapsAfterRoom == tapsBeforeRoom && !session.isLocalAudioMuted
+	if args.contains("--mute-local") { print("after stop: muted=\(session.isLocalAudioMuted) taps \(tapsBeforeRoom) -> \(tapsAfterRoom)") }
+	print(sharing && tapClean ? "ROOM PASS: sharing" : "ROOM FAIL: phase=\(session.phase) tapClean=\(tapClean)")
+	exit(sharing && tapClean ? 0 : 1)
 }
 
 if let index = args.firstIndex(of: "--analyze-raw") {
@@ -395,6 +413,8 @@ if let index = args.firstIndex(of: "--analyze-raw") {
 	print("RECEIVED(real TV page): no tone found (\(data.count) bytes)")
 	exit(1)
 }
+if args.contains("--cursor-test") { exit(await runCursorTest() ? 0 : 1) }
+if args.contains("--tap-test") { exit(await runTapTest(arguments: args) ? 0 : 1) }
 if args.contains("--input-devices") { exit(await runInputDeviceCheck(arguments: args) ? 0 : 1) }
 if args.contains("--sck-audio-trace") {
 	let seconds = args.firstIndex(of: "--seconds").flatMap { Double(args[$0 + 1]) } ?? 8

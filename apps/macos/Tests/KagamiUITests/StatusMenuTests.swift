@@ -135,4 +135,46 @@ import KagamiCore
 			#expect(image.size.height == 18)
 		}
 	}
+
+	@Test func cursorAndMuteItemsReflectAndChangeSettings() throws {
+		let (controller, session) = makeController()
+		let share = try #require(controller.shareItem.submenu)
+		let audio = try #require(controller.audioItem.submenu)
+		let cursor = try #require(share.items.first { $0.title == "Show cursor" } as? ActionMenuItem)
+		let mute = try #require(audio.items.first { $0.title == "Mute audio on this Mac" } as? ActionMenuItem)
+		let before = identities(controller.menu)
+
+		controller.apply()
+		#expect(cursor.state == .on)
+		#expect(mute.state == .off)
+
+		_ = cursor.target?.perform(cursor.action)
+		#expect(!session.settings.showsCursor)
+		controller.apply()
+		#expect(cursor.state == .off)
+
+		_ = mute.target?.perform(mute.action)
+		#expect(session.settings.muteLocalAudio)
+		controller.apply()
+		#expect(mute.state == .on)
+
+		// Solo tiene sentido con audio del sistema.
+		session.settings.audioSource = .none
+		controller.apply()
+		#expect(!mute.isEnabled)
+		#expect(identities(controller.menu) == before)
+	}
+
+	@Test func cursorSettingReachesTheStreamConfigurationInEveryMode() async {
+		for mode in CaptureMode.allCases {
+			let capture = ScreenCapture(
+				sink: MediaSink(), canvasWidth: 1920, canvasHeight: 1080, mode: mode, aspect: .auto, showsCursor: false
+			) { _ in }
+			#expect(!capture.makeConfiguration().showsCursor)
+			await capture.setShowsCursor(true)
+			#expect(capture.makeConfiguration().showsCursor)
+			await capture.setMode(mode == .movie ? .desktop : .movie)
+			#expect(capture.makeConfiguration().showsCursor)
+		}
+	}
 }

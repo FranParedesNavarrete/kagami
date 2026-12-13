@@ -15,6 +15,13 @@ public final class MediaSink: @unchecked Sendable {
 
 	public init() {}
 
+	/// Solo diagnostico (selftest): copia de cada frame de video entregado.
+	public var onVideoFrame: (@Sendable (CVPixelBuffer) -> Void)? {
+		get { lock.withLock { frameObserver } }
+		set { lock.withLock { frameObserver = newValue } }
+	}
+	private var frameObserver: (@Sendable (CVPixelBuffer) -> Void)?
+
 	@MainActor
 	public func bind(_ engine: MediaEngine) {
 		lock.withLock {
@@ -40,7 +47,9 @@ public final class MediaSink: @unchecked Sendable {
 	public var audioDevice: KGMSystemAudioDevice? { lock.withLock { device } }
 
 	public func pushVideo(_ pixelBuffer: CVPixelBuffer, timestampNs: Int64) {
-		lock.withLock { injector }?.push(pixelBuffer, timestampNs: timestampNs)
+		let (target, observer) = lock.withLock { (injector, frameObserver) }
+		observer?(pixelBuffer)
+		target?.push(pixelBuffer, timestampNs: timestampNs)
 	}
 
 	/// `samples` es Int16 estereo intercalado a 48 kHz.

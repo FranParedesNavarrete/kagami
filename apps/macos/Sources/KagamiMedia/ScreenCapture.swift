@@ -82,6 +82,7 @@ public final class ScreenCapture {
 	private var canvasHeight: Int
 	private var mode: CaptureMode
 	private var aspect: AspectMode
+	private var showsCursor: Bool
 	private var filter: SCContentFilter?
 	private let queue = DispatchQueue(label: "es.kagami.mac.capture", qos: .userInteractive)
 	// backgroundColor es unowned(unsafe): el CGColor tiene que vivir aparte.
@@ -89,12 +90,13 @@ public final class ScreenCapture {
 
 	public init(
 		sink: MediaSink, canvasWidth: Int, canvasHeight: Int, mode: CaptureMode, aspect: AspectMode,
-		onStopped: @escaping @Sendable (Error) -> Void
+		showsCursor: Bool, onStopped: @escaping @Sendable (Error) -> Void
 	) {
 		self.canvasWidth = canvasWidth
 		self.canvasHeight = canvasHeight
 		self.mode = mode
 		self.aspect = aspect
+		self.showsCursor = showsCursor
 		output = StreamOutput(sink: sink, onStop: onStopped)
 	}
 
@@ -111,7 +113,7 @@ public final class ScreenCapture {
 		configuration.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 		// Con sRGB el YCbCr sale en BT.709, lo que espera la tele.
 		configuration.colorSpaceName = CGColorSpace.sRGB
-		configuration.showsCursor = mode.showsCursor
+		configuration.showsCursor = showsCursor
 		configuration.queueDepth = 5
 		configuration.capturesAudio = true
 		configuration.excludesCurrentProcessAudio = true
@@ -162,6 +164,11 @@ public final class ScreenCapture {
 
 	public func setAspect(_ newAspect: AspectMode) async {
 		aspect = newAspect
+		try? await stream?.updateConfiguration(makeConfiguration())
+	}
+
+	public func setShowsCursor(_ shows: Bool) async {
+		showsCursor = shows
 		try? await stream?.updateConfiguration(makeConfiguration())
 	}
 

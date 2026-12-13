@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 
 @testable import KagamiCore
@@ -55,5 +56,32 @@ import Testing
 	@Test func stereoOpusLeavesSdpWithoutOpus() {
 		let sdp = "m=video 9 RTP/AVP 96\r\na=rtpmap:96 VP8/90000\r\n"
 		#expect(SDPTools.withStereoOpus(sdp) == sdp)
+	}
+
+	@Test func newFieldsDefaultWhenMissingFromOldSettings() throws {
+		let old = #"{"mode":"movie","resolution":"p720","bitrate":"mbps8","codec":"vp8","audioSource":{"kind":"system"},"aspect":"expanded"}"#
+		let settings = try JSONDecoder().decode(QualitySettings.self, from: Data(old.utf8))
+		#expect(settings.showsCursor)
+		#expect(!settings.muteLocalAudio)
+		#expect(settings.mode == .movie && settings.aspect == .expanded && settings.codec == .vp8)
+		let empty = try JSONDecoder().decode(QualitySettings.self, from: Data("{}".utf8))
+		#expect(empty.showsCursor && !empty.muteLocalAudio)
+	}
+
+	@Test func cursorAndMuteSurviveARoundTrip() throws {
+		var settings = QualitySettings()
+		settings.showsCursor = false
+		settings.muteLocalAudio = true
+		let decoded = try JSONDecoder().decode(QualitySettings.self, from: JSONEncoder().encode(settings))
+		#expect(decoded == settings)
+		#expect(!decoded.showsCursor && decoded.muteLocalAudio)
+	}
+
+	@Test func cursorIsIndependentOfCaptureMode() {
+		for mode in CaptureMode.allCases {
+			var settings = QualitySettings()
+			settings.mode = mode
+			#expect(settings.showsCursor)
+		}
 	}
 }

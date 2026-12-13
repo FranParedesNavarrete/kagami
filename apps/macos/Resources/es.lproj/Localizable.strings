@@ -26,6 +26,8 @@
 "Audio input “%@” is not connected." = "La entrada de audio «%@» no está conectada.";
 "Microphone access is needed to read an audio input. Allow kagami in System Settings." = "Hace falta el permiso de micrófono para leer una entrada de audio. Permite kagami en Ajustes del Sistema.";
 "Could not start the audio input: %@" = "No se pudo iniciar la entrada de audio: %@";
+"Could not mute this Mac: %@ Sharing without muting." = "No se pudo silenciar este Mac: %@ Se comparte sin silenciar.";
+"Muting needs System Audio Recording access. Allow kagami in System Settings, then turn it on again. Sharing without muting." = "Silenciar necesita el permiso de Grabación de audio del sistema. Permite kagami en Ajustes del Sistema y vuelve a activarlo. Se comparte sin silenciar.";
 
 /* Menú */
 "Open Screen Recording settings…" = "Abrir ajustes de Grabación de pantalla…";
@@ -60,6 +62,10 @@
 "Input devices" = "Dispositivos de entrada";
 "No input devices found" = "No hay dispositivos de entrada";
 "%@ (not connected)" = "%@ (no conectado)";
+"Show cursor" = "Mostrar el cursor";
+"Mute audio on this Mac" = "Silenciar el audio en este Mac";
+"Only with System audio: the sound plays on the TV and is muted on this Mac." = "Solo con el audio del sistema: el sonido suena en la tele y se silencia en este Mac.";
+"Requires macOS 14.2 or later." = "Requiere macOS 14.2 o posterior.";
 "Open kagami in browser" = "Abrir kagami en el navegador";
 "Settings…" = "Ajustes…";
 "Quit kagami" = "Salir de kagami";

@@ -32,7 +32,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
 	}
 
 	public func showSettings() {
-		show(&settingsWindow, title: String(localized: "kagami Settings"), content: SettingsView())
+		show(&settingsWindow, title: String(localized: "kagami Settings"), content: SettingsView(session: session))
 	}
 
 	private func show(_ slot: inout NSWindow?, title: String, content: some View) {

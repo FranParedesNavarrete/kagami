@@ -58,6 +58,20 @@ conceder de nuevo. El certificado vive en un llavero dedicado en
 no evita el aviso de Gatekeeper de una descarga (eso requiere Developer ID y
 notarizacion).
 
+### Silenciar el audio en este Mac
+
+Con **Mute audio on this Mac** el sonido del sistema se oye solo en la tele. ScreenCaptureKit
+captura despues del mezclador y no puede silenciar la salida, asi que mientras esta activo el
+audio sale de un **process tap de Core Audio** (`SystemAudioTap`, macOS 14.2+): un tap global
+privado con `muteBehavior = .mutedWhenTapped` dentro de un aggregate device privado, cuyo IOProc
+convierte a Int16 estereo 48 kHz (`PCMConverter`) y empuja a `MediaSink`. El audio de SCK se
+apaga (`systemAudioEnabled`) antes de arrancar el tap y viceversa: nunca suenan las dos fuentes.
+Mientras el tap vive el Mac esta mudo, por eso `stop()` es idempotente y `SenderSession` lo llama
+al pausar, parar, desconectar, fallar y salir; ademas el HAL destruye un tap privado si el proceso
+muere. Pide el permiso **Grabacion de audio del sistema** (`NSAudioCaptureUsageDescription`); si esta
+denegado (se consulta a TCC, sin API publica) o el tap falla, el menu avisa y se sigue compartiendo
+con el audio de SCK sin silenciar. Desactivado en macOS < 14.2.
+
 ## Uso
 
 1. En la tele: abrir kagami y pedir el codigo (4 caracteres).
@@ -81,15 +95,17 @@ Connect to TV…            (Cancel | Pause/Resume + Stop sharing, segun el esta
 Share ▸    pantallas fisicas (una marcada)
            Extra screen (virtual)        interruptor
            Choose window or app…         selector del sistema (SCContentSharingPicker)
+           Show cursor                   interruptor (en vivo; tambien en Ajustes)
 Quality ▸  Mode: Movie | Desktop
            Resolution: 720p | 1080p | Native (up to 1440p)    (renegocia con una conexion nueva, ver abajo)
            Bitrate ceiling: Automatic | 2.5 | 5 | 8 | 12 Mbps  (en vivo)
            Codec: H.264 (hardware) | VP8 (software)            (renegocia con una conexion nueva)
 Aspect ▸   Auto | Expanded | 16:9 | 4:3 | 21:9                (en vivo, en el origen)
 Audio ▸    System audio (built-in) | No audio
+           Mute audio on this Mac                              (solo con audio del sistema; macOS 14.2+; tambien en Ajustes)
            Input devices: BlackHole 2ch, interfaces…           (en vivo; se guarda la eleccion)
 ──────────
-Open kagami in browser · Settings… (servidor, abrir al iniciar sesion) · Quit kagami
+Open kagami in browser · Settings… (servidor, cursor, silenciar este Mac, abrir al iniciar sesion) · Quit kagami
 ```
 
 UI en ingles con traduccion al español en `Resources/es.lproj/Localizable.strings`
@@ -120,12 +136,13 @@ Sources/
     MediaEngine.swift        fabrica libwebrtc, MirrorPeer (codecs, parametros, ICE, stats)
     ScreenCapture.swift      SCStream de tamaño fijo, aspecto en el origen, updateContentFilter, selector del sistema
     AudioInput.swift         dispositivos de entrada de CoreAudio y su captura (AUHAL)
+    SystemAudioTap.swift     process tap de Core Audio que captura y silencia el audio local
     MediaSink.swift          destino estable de frames y audio; se reapunta al motor nuevo al renegociar
     EncoderFactory.swift     nivel H.264 (ver abajo)
   KagamiUI/          menu de barra (AppKit), ventanas SwiftUI y delegado; testeable
   KagamiMac/         ejecutable minimo que arranca KagamiUI
   kagami-smoke/      cliente de humo de señalizacion (solo verificacion)
-  kagami-selftest/   pruebas en proceso de la tuberia de medios y medicion de audio (solo verificacion)
+  kagami-selftest/   pruebas en proceso de la tuberia de medios, audio, tap silenciador (`--tap-test`) y cursor (`--cursor-test`) (solo verificacion)
 Packages/KagamiVirtualDisplay/   pantalla virtual (otro paquete; esta app solo consume su contrato)
 ```
 

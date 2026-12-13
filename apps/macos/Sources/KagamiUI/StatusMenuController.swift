@@ -58,6 +58,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 	private let shareSeparator = NSMenuItem.separator()
 	private let extraToggleItem: ActionMenuItem
 	private let chooseWindowItem: ActionMenuItem
+	private let cursorItem: ActionMenuItem
 
 	// Calidad
 	let qualityItem = NSMenuItem()
@@ -77,6 +78,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 	let audioMenu = NSMenu()
 	private let systemAudioItem: ActionMenuItem
 	private let noAudioItem: ActionMenuItem
+	private let muteLocalItem: ActionMenuItem
 	private let noDevicesItem = NSMenuItem()
 	private var audioDeviceItems: [ActionMenuItem] = []
 	private var audioSignature: [String] = []
@@ -107,6 +109,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 			session.settings.audioSource = .system
 		}
 		noAudioItem = ActionMenuItem(title: String(localized: "No audio")) { session.settings.audioSource = .none }
+		muteLocalItem = ActionMenuItem(title: String(localized: "Mute audio on this Mac")) {
+			session.settings.muteLocalAudio.toggle()
+		}
+		cursorItem = ActionMenuItem(title: String(localized: "Show cursor")) { session.settings.showsCursor.toggle() }
 		super.init()
 
 		menu.autoenablesItems = false
@@ -177,6 +183,8 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		shareMenu.addItem(shareSeparator)
 		shareMenu.addItem(extraToggleItem)
 		shareMenu.addItem(chooseWindowItem)
+		shareMenu.addItem(.separator())
+		shareMenu.addItem(cursorItem)
 	}
 
 	private func buildQualityMenu() {
@@ -223,6 +231,8 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		audioMenu.addItem(sectionHeader(String(localized: "Audio source")))
 		audioMenu.addItem(systemAudioItem)
 		audioMenu.addItem(noAudioItem)
+		audioMenu.addItem(.separator())
+		audioMenu.addItem(muteLocalItem)
 		audioMenu.addItem(.separator())
 		audioMenu.addItem(sectionHeader(String(localized: "Input devices")))
 		noDevicesItem.title = String(localized: "No input devices found")
@@ -326,6 +336,9 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 		if audioDirty, openMenus == 0 { rebuildAudioDeviceItems() }
 		systemAudioItem.state = settings.audioSource == .system ? .on : .off
 		noAudioItem.state = settings.audioSource == .none ? .on : .off
+		cursorItem.state = settings.showsCursor ? .on : .off
+		muteLocalItem.state = settings.muteLocalAudio ? .on : .off
+		muteLocalItem.isEnabled = SystemAudioTap.isSupported && settings.audioSource == .system
 		for item in audioDeviceItems { item.state = settings.audioSource.deviceUID == item.representedObject as? String ? .on : .off }
 		for (mode, item) in aspectItems { item.state = settings.aspect == mode ? .on : .off }
 

@@ -3,9 +3,9 @@ import Foundation
 // Equivalentes nativos de apps/web/src/lib/{quality,resolution,codec}.ts.
 
 public enum CaptureMode: String, Codable, CaseIterable, Sendable {
-	/// Peliculas y video: techo de bitrate alto, sin cursor.
+	/// Peliculas y video: techo de bitrate alto.
 	case movie
-	/// Escritorio: detalle y texto, con cursor.
+	/// Escritorio: detalle y texto.
 	case desktop
 
 	public var defaultBitrate: Int {
@@ -16,7 +16,6 @@ public enum CaptureMode: String, Codable, CaseIterable, Sendable {
 	}
 
 	public var framesPerSecond: Int { 30 }
-	public var showsCursor: Bool { self == .desktop }
 }
 
 public enum ResolutionPreset: String, Codable, CaseIterable, Sendable {
@@ -122,13 +121,16 @@ public struct QualitySettings: Codable, Equatable, Sendable {
 	public var codec: VideoCodecChoice = .h264
 	public var audioSource: AudioSourceChoice = .system
 	public var aspect: AspectMode = .auto
+	public var showsCursor = true
+	/// Con audio del sistema: lo que se manda a la tele deja de oirse en este Mac.
+	public var muteLocalAudio = false
 
 	public init() {}
 
 	public var maxBitrate: Int { bitrate.bitsPerSecond(for: mode) }
 
 	private enum CodingKeys: String, CodingKey {
-		case mode, resolution, bitrate, codec, audioSource, aspect
+		case mode, resolution, bitrate, codec, audioSource, aspect, showsCursor, muteLocalAudio
 		// Version 0.2.x: interruptor de audio del sistema.
 		case includeSystemAudio
 	}
@@ -143,6 +145,8 @@ public struct QualitySettings: Codable, Equatable, Sendable {
 		bitrate = try container.decodeIfPresent(BitrateCeiling.self, forKey: .bitrate) ?? bitrate
 		codec = try container.decodeIfPresent(VideoCodecChoice.self, forKey: .codec) ?? codec
 		aspect = try container.decodeIfPresent(AspectMode.self, forKey: .aspect) ?? aspect
+		showsCursor = try container.decodeIfPresent(Bool.self, forKey: .showsCursor) ?? showsCursor
+		muteLocalAudio = try container.decodeIfPresent(Bool.self, forKey: .muteLocalAudio) ?? muteLocalAudio
 		if let source = try container.decodeIfPresent(AudioSourceChoice.self, forKey: .audioSource) {
 			audioSource = source
 		} else if let included = try container.decodeIfPresent(Bool.self, forKey: .includeSystemAudio) {
@@ -158,5 +162,7 @@ public struct QualitySettings: Codable, Equatable, Sendable {
 		try container.encode(codec, forKey: .codec)
 		try container.encode(audioSource, forKey: .audioSource)
 		try container.encode(aspect, forKey: .aspect)
+		try container.encode(showsCursor, forKey: .showsCursor)
+		try container.encode(muteLocalAudio, forKey: .muteLocalAudio)
 	}
 }

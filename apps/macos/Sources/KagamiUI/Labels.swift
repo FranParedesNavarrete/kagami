@@ -103,6 +103,13 @@ enum StatusText {
 		case .microphoneDenied:
 			String(localized: "Microphone access is needed to read an audio input. Allow kagami in System Settings.")
 		case .audioInputFailed(let text): String(localized: "Could not start the audio input: \(text)")
+		case .audioMuteFailed(let text):
+			String(localized: "Could not mute this Mac: \(text) Sharing without muting.")
+		case .audioMuteDenied:
+			String(
+				localized:
+					"Muting needs System Audio Recording access. Allow kagami in System Settings, then turn it on again. Sharing without muting."
+			)
 		}
 	}
 }
