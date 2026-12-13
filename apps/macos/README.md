@@ -105,7 +105,7 @@ Audio ▸    System audio (built-in) | No audio
            Mute audio on this Mac                              (solo con audio del sistema; macOS 14.2+; tambien en Ajustes)
            Input devices: BlackHole 2ch, interfaces…           (en vivo; se guarda la eleccion)
 ──────────
-Open kagami in browser · Settings… (servidor, cursor, silenciar este Mac, abrir al iniciar sesion) · Quit kagami
+Open kagami in browser · Settings… (servidor, cursor, silenciar este Mac, abrir al iniciar sesion, version y actualizaciones) · Check for updates… / Update to X.Y.Z… · Quit kagami
 ```
 
 UI en ingles con traduccion al español en `Resources/es.lproj/Localizable.strings`
@@ -114,6 +114,48 @@ se construye una vez y los cambios de estado mutan los items en su sitio, porque
 reconstruirlo con un submenu abierto lo cierra; el campo del codigo vive en una ventana aparte porque un menu
 no admite campos de texto. **Atajo global**: no implementado (sin dependencias
 nuevas; queda como mejora).
+
+### Actualizaciones
+
+La app se actualiza a si misma desde los releases de GitHub
+(`FranParedesNavarrete/kagami`), sin Sparkle ni dependencias nuevas (Foundation,
+AppKit, Security y CryptoKit). **Solo funciona desde la primera version que incluye este
+boton**: las anteriores hay que actualizarlas a mano una vez.
+
+- **Comprobacion**: al arrancar (con 5 s de margen) y cada 24 h, en silencio, mas
+  **Check for updates…** en el menu y un boton en Ajustes (version actual y estado:
+  al dia, disponible X.Y.Z, descargando %, error). Se consulta
+  `GET /repos/…/releases?per_page=10` con `User-Agent: kagami-mac/<version>`; los
+  pre-releases cuentan, los borradores no. Se elige el semver mas alto, posterior al actual,
+  que tenga un asset `kagami-*.dmg`. Sin red es solo «no se pudo comprobar». La logica
+  pura (semver, seleccion, linea `SHA-256:`) esta en `KagamiCore/UpdateCheck.swift`.
+- **Nunca se instala solo**: si hay version nueva, el menu muestra **Update to X.Y.Z…** y
+  Ajustes un boton **Update**; hasta pulsarlo no se descarga nada.
+- **Instalacion** (`KagamiUI/Update/`): descarga el DMG a un temporal; si las notas del
+  release llevan `SHA-256: <hex>` lo comprueba y aborta si no coincide (los releases
+  antiguos sin esa linea se aceptan, pero pasan igualmente por la firma); lo monta con
+  `hdiutil attach -nobrowse -readonly -noautoopen`; verifica el `kagami.app` con
+  `SecStaticCodeCheckValidity` (todas las arquitecturas, estricto, codigo anidado) contra el
+  **requisito designado de la app en ejecucion**, y comprueba bundle id y version esperada;
+  lo copia con `ditto` a un directorio oculto `.kagami-update-*` junto al bundle actual (mismo
+  volumen) y lo vuelve a verificar; desmonta el DMG. Si hay una sesion compartiendo, pide
+  confirmacion (terminar la app cierra la emision).
+- **Relevo**: la app lanza un `/bin/sh` desacoplado que espera a que su pid termine, mueve
+  el bundle viejo a un nombre temporal, mueve el nuevo a su sitio (si falla, restaura el
+  viejo), quita el xattr de cuarentena solo si existe, da de baja el staging en
+  LaunchServices (`lsregister -u`, para no dejar entradas fantasma), borra lo sobrante y
+  relanza con `open`. La app termina por la via normal (`applicationShouldTerminate` →
+  `shutdown()`). Si la carpeta del bundle no es escribible, el error pide instalar a mano.
+- **Requisito de firma**: el requisito designado es `identifier "es.kagami.mac" and
+  certificate leaf = H"…"`, asi que **los releases tienen que compilarse con el mismo
+  certificado local** (`scripts/setup-signing.sh` / `build-app.sh`). Eso es lo que
+  rechaza un DMG manipulado o firmado por otro (incluido ad-hoc) y lo que conserva los
+  permisos TCC tras actualizar. Una app firmada ad-hoc no puede actualizarse a si misma
+  (su requisito es un cdhash): se rechaza y se muestra el error.
+- **Probar sin publicar nada** (`build-app.sh` a un directorio de pruebas con
+  `KAGAMI_OUT_DIR`, bajando `CFBundleShortVersionString` y re-firmando con el mismo
+  certificado): `KagamiMac --self-update` instala sin preguntar lo que diga la API real;
+  `KagamiMac --self-update-dmg <ruta.dmg> <version> [sha256]` usa un DMG local.
 
 ## Arquitectura
 
@@ -369,6 +411,8 @@ Verificado en este Mac (macOS 27, Xcode 27.2):
 | `kagami-selftest --sck-audio-trace` | audio REAL de ScreenCaptureKit: formato, tamaños, cadencia y deriva (usado para grabar el calendario de llegadas que se reproduce en los otros tests) |
 | `scripts/smoke-e2e-web.sh h264 --switch-resolution-at 8 720p` (y `native`, y `--switch-codec-at 7 vp8`; tambien con `--real-capture`) | la tele monta una `RTCPeerConnection` nueva (`TV_PEERS count=2`, otro id `o=` en cada oferta) y el `<video>` pasa de 1920×1080 a 1280×720 (o 2560×1440) y sigue avanzando |
 | `scripts/smoke-e2e-web.sh h264 --real-capture --aspect-sweep …` | captura de la pagina de la tele en Chromium con cada modo de aspecto, sobre captura real: auto (bandas), expanded (recorta y llena), 16:9 (estira y llena), 21:9 y 4:3 (caja centrada con bandas, fuente entera) |
+
+| Actualizacion automatica (build de pruebas con version 0.2.0 en un directorio temporal, API real de GitHub) | detecta 0.2.3, descarga, verifica SHA-256 y requisito designado, copia junto al bundle, relevo y relanzamiento: la app relanzada es 0.2.3 con la firma valida; sin DMG montados ni entradas nuevas de `kagami.app` en LaunchServices. Rechazados (la app sigue en 0.2.0, sin staging ni DMG montado): DMG firmado ad-hoc, ejecutable manipulado tras firmar, version distinta de la esperada, SHA-256 que no coincide y carpeta no escribible |
 
 **No verificado — pendiente de la tele fisica (LG)**: que decodifique este H.264
 (nivel 4.2, baseline) o VP8 de este emisor, la fluidez y la latencia reales, que la

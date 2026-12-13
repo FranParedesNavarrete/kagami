@@ -1,6 +1,7 @@
 # Cambios
 
 ## 2026-12-13
+- **macos**: actualizacion desde la propia app: «Check for updates…» / «Update to X.Y.Z…» en el menu y boton en Ajustes; comprueba los releases de GitHub al arrancar y cada 24 h, descarga el DMG, verifica SHA-256 y que el `kagami.app` cumpla el requisito designado de la app en ejecucion (mismo certificado), y lo releva con un script desacoplado que relanza la app; nunca instala sin pulsar
 - **macos**: version 0.2.3
 - **macos**: ajuste «Mostrar el cursor» (por defecto activado) en Ajustes y en Compartir; sustituye al cursor ligado al modo (que en Película lo ocultaba) y se aplica en vivo con `SCStream.updateConfiguration`, sin reconectar
 - **macos**: «Silenciar el audio en este Mac» (con audio del sistema, macOS 14.2+): un process tap de Core Audio con `mutedWhenTapped` captura el audio del sistema y lo silencia en las salidas locales, así solo suena en la tele; sustituye al audio de ScreenCaptureKit mientras está activo (nunca las dos fuentes a la vez), se cambia en vivo y se destruye al pausar, parar, desconectar o salir; si falla o falta el permiso, aviso y vuelta al audio normal. Nuevo `NSAudioCaptureUsageDescription`

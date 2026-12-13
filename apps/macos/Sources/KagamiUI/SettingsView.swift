@@ -5,6 +5,7 @@ import SwiftUI
 
 struct SettingsView: View {
 	@Bindable var session: SenderSession
+	let updater: AppUpdater
 	@AppStorage(AppSettings.serverURLKey) private var serverURL = ""
 	@State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 	@State private var loginError: String?
@@ -83,12 +84,46 @@ struct SettingsView: View {
 						.foregroundStyle(Brand.coral)
 				}
 			}
+
+			if updater.isSupported { updateSection }
 		}
 		.padding(.horizontal, 28)
 		.padding(.top, 48)
 		.padding(.bottom, 26)
 		.frame(width: 420)
 		.background(Brand.ink.ignoresSafeArea())
+	}
+
+	private var updateSection: some View {
+		let status = UpdateText.status(state: updater.state, available: updater.available)
+		let failed = if case .failed = updater.state { true } else { false }
+		return VStack(alignment: .leading, spacing: 8) {
+			HStack {
+				VStack(alignment: .leading, spacing: 3) {
+					Text("Version \(updater.currentVersion?.description ?? "?")")
+						.font(.system(size: 13, design: .rounded))
+						.foregroundStyle(Brand.silver)
+					if !status.isEmpty {
+						Text(verbatim: status)
+							.font(.system(size: 12, design: .rounded))
+							.foregroundStyle(failed ? Brand.coral : Brand.faint)
+							.fixedSize(horizontal: false, vertical: true)
+					}
+				}
+				Spacer(minLength: 12)
+				if let available = updater.available {
+					Button("Update to \(available.version.description)") { updater.install() }
+						.disabled(updater.isBusy)
+				} else {
+					Button("Check for updates") { Task { await updater.checkNow() } }
+						.disabled(updater.isBusy)
+				}
+			}
+			.padding(.horizontal, 14)
+			.padding(.vertical, 11)
+			.background(Brand.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+			.overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Brand.line, lineWidth: 1))
+		}
 	}
 
 	private func setLaunchAtLogin(_ enabled: Bool) {
