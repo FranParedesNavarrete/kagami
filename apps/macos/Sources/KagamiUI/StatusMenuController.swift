@@ -29,6 +29,7 @@ final class ActionMenuItem: NSMenuItem {
 public final class StatusMenuController: NSObject, NSMenuDelegate {
 	private let session: SenderSession
 	private let windows: WindowCoordinator
+	private let updater: AppUpdater
 	private let statusItem: NSStatusItem
 	let menu = NSMenu()
 	private var openMenus = 0
@@ -59,6 +60,7 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 	private let extraToggleItem: ActionMenuItem
 	private let chooseWindowItem: ActionMenuItem
 	private let cursorItem: ActionMenuItem
+	private let updateItem: ActionMenuItem
 
 	// Calidad
 	let qualityItem = NSMenuItem()
@@ -84,9 +86,10 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 	private var audioSignature: [String] = []
 	private var audioDirty = false
 
-	public init(session: SenderSession, windows: WindowCoordinator) {
+	public init(session: SenderSession, windows: WindowCoordinator, updater: AppUpdater) {
 		self.session = session
 		self.windows = windows
+		self.updater = updater
 		statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
 		permissionItem = ActionMenuItem(title: String(localized: "Open Screen Recording settings…")) {
@@ -113,6 +116,16 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 			session.settings.muteLocalAudio.toggle()
 		}
 		cursorItem = ActionMenuItem(title: String(localized: "Show cursor")) { session.settings.showsCursor.toggle() }
+		updateItem = ActionMenuItem(title: String(localized: "Check for updates…")) {
+			if updater.available != nil {
+				updater.install()
+			} else {
+				Task { @MainActor in
+					await updater.checkNow()
+					updater.presentManualResult()
+				}
+			}
+		}
 		super.init()
 
 		menu.autoenablesItems = false
@@ -171,6 +184,8 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 				}
 			})
 		menu.addItem(ActionMenuItem(title: String(localized: "Settings…"), key: ",") { [windows] in windows.showSettings() })
+		updateItem.isHidden = !updater.isSupported
+		menu.addItem(updateItem)
 		menu.addItem(
 			ActionMenuItem(title: String(localized: "Quit kagami"), key: "q") { NSApplication.shared.terminate(nil) })
 	}
@@ -357,10 +372,28 @@ public final class StatusMenuController: NSObject, NSMenuDelegate {
 			item.isEnabled = canChangeFixed
 		}
 
+		applyUpdateItem()
+
 		let variant = MenuBarIcon.variant(for: phase)
 		if variant != currentIconVariant {
 			currentIconVariant = variant
 			statusItem.button?.image = MenuBarIcon.image(for: variant)
+		}
+	}
+
+	private func applyUpdateItem() {
+		let state = updater.state
+		let available = updater.available
+		updateItem.isEnabled = !updater.isBusy
+		switch state {
+		case .checking, .downloading, .verifying, .installing:
+			updateItem.title = UpdateText.status(state: state, available: available)
+		default:
+			if let available {
+				updateItem.title = String(localized: "Update to \(available.version.description)…")
+			} else {
+				updateItem.title = String(localized: "Check for updates…")
+			}
 		}
 	}
 

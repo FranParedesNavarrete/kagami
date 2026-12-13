@@ -11,7 +11,8 @@ import KagamiCore
 	private func makeController() -> (StatusMenuController, SenderSession) {
 		let defaults = UserDefaults(suiteName: "kagami-ui-tests-\(UUID().uuidString)")!
 		let session = SenderSession(defaults: defaults)
-		return (StatusMenuController(session: session, windows: WindowCoordinator(session: session)), session)
+		let updater = AppUpdater(session: session)
+		return (StatusMenuController(session: session, windows: WindowCoordinator(session: session, updater: updater), updater: updater), session)
 	}
 
 	private func identities(_ menu: NSMenu) -> [ObjectIdentifier] {

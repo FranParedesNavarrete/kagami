@@ -9,13 +9,15 @@ import SwiftUI
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 	private var statusMenu: StatusMenuController?
-	private let windows = WindowCoordinator(session: appSession)
+	private let updater = AppUpdater(session: appSession)
+	private lazy var windows = WindowCoordinator(session: appSession, updater: updater)
 
 	func applicationDidFinishLaunching(_ notification: Notification) {
 		// Con el .app lo marca LSUIElement; esto cubre `swift run`.
 		NSApp.setActivationPolicy(.accessory)
 		installMainMenu()
-		statusMenu = StatusMenuController(session: appSession, windows: windows)
+		statusMenu = StatusMenuController(session: appSession, windows: windows, updater: updater)
+		updater.startPeriodicChecks()
 	}
 
 	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

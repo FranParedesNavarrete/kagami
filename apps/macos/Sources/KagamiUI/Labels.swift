@@ -113,3 +113,33 @@ enum StatusText {
 		}
 	}
 }
+
+enum UpdateText {
+	static func status(state: AppUpdater.State, available: AvailableUpdate?) -> String {
+		switch state {
+		case .checking: return String(localized: "Checking for updates…")
+		case .downloading(let fraction): return String(localized: "Downloading update… \(Int(fraction * 100))%")
+		case .verifying: return String(localized: "Verifying update…")
+		case .installing: return String(localized: "Restarting to finish the update…")
+		case .failed(let failure): return Self.failure(failure)
+		case .idle, .upToDate:
+			if let available { return String(localized: "Version \(available.version.description) is available") }
+			return state == .upToDate ? String(localized: "kagami is up to date") : ""
+		}
+	}
+
+	static func failure(_ failure: UpdateFailure) -> String {
+		switch failure {
+		case .checkFailed: String(localized: "Couldn't check for updates.")
+		case .downloadFailed: String(localized: "Couldn't download the update.")
+		case .checksumMismatch:
+			String(localized: "The downloaded update is corrupted (checksum mismatch). Nothing was installed.")
+		case .mountFailed: String(localized: "Couldn't open the downloaded update.")
+		case .verificationFailed(let detail):
+			String(localized: "The update was rejected because it could not be verified as this app's own signature. Nothing was installed. (\(detail))")
+		case .notWritable(let folder):
+			String(localized: "kagami can't replace itself in \(folder). Install the update manually from the releases page.")
+		case .installFailed(let detail): String(localized: "Couldn't install the update: \(detail)")
+		}
+	}
+}

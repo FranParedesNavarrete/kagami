@@ -12,11 +12,13 @@ private final class BrandWindow: NSWindow {
 @MainActor
 public final class WindowCoordinator: NSObject, NSWindowDelegate {
 	private let session: SenderSession
+	private let updater: AppUpdater
 	private var connectWindow: NSWindow?
 	private var settingsWindow: NSWindow?
 
-	public init(session: SenderSession) {
+	public init(session: SenderSession, updater: AppUpdater) {
 		self.session = session
+		self.updater = updater
 	}
 
 	public func showConnect() {
@@ -32,7 +34,7 @@ public final class WindowCoordinator: NSObject, NSWindowDelegate {
 	}
 
 	public func showSettings() {
-		show(&settingsWindow, title: String(localized: "kagami Settings"), content: SettingsView(session: session))
+		show(&settingsWindow, title: String(localized: "kagami Settings"), content: SettingsView(session: session, updater: updater))
 	}
 
 	private func show(_ slot: inout NSWindow?, title: String, content: some View) {

@@ -81,3 +81,32 @@
 "That does not look like a valid address." = "Esa dirección no parece válida.";
 "The same address you open on the TV. Without a scheme, https is assumed." = "La misma dirección que abres en la tele. Sin esquema se asume https.";
 "Launch at login" = "Abrir al iniciar sesión";
+
+/* Actualizaciones */
+"Check for updates…" = "Buscar actualizaciones…";
+"Check for updates" = "Buscar actualizaciones";
+"Update to %@…" = "Actualizar a %@…";
+"Update to %@" = "Actualizar a %@";
+"Update" = "Actualizar";
+"Later" = "Más tarde";
+"OK" = "Aceptar";
+"Version %@" = "Versión %@";
+"You have version %@." = "Tienes la versión %@.";
+"kagami %@ is available" = "kagami %@ está disponible";
+"kagami is up to date" = "kagami está al día";
+"Update failed" = "Falló la actualización";
+"Checking for updates…" = "Buscando actualizaciones…";
+"Downloading update… %lld%%" = "Descargando actualización… %lld%%";
+"Verifying update…" = "Verificando la actualización…";
+"Restarting to finish the update…" = "Reiniciando para terminar la actualización…";
+"Version %@ is available" = "La versión %@ está disponible";
+"Install the update now?" = "¿Instalar la actualización ahora?";
+"Sharing to the TV will stop and kagami will restart." = "Se detendrá la emisión a la tele y kagami se reiniciará.";
+"Install and restart" = "Instalar y reiniciar";
+"Couldn't check for updates." = "No se pudo buscar actualizaciones.";
+"Couldn't download the update." = "No se pudo descargar la actualización.";
+"The downloaded update is corrupted (checksum mismatch). Nothing was installed." = "La actualización descargada está dañada (la suma SHA-256 no coincide). No se instaló nada.";
+"Couldn't open the downloaded update." = "No se pudo abrir la actualización descargada.";
+"The update was rejected because it could not be verified as this app's own signature. Nothing was installed. (%@)" = "La actualización se rechazó porque no se pudo verificar que lleve la misma firma que esta app. No se instaló nada. (%@)";
+"kagami can't replace itself in %@. Install the update manually from the releases page." = "kagami no puede reemplazarse en %@. Instala la actualización a mano desde la página de releases.";
+"Couldn't install the update: %@" = "No se pudo instalar la actualización: %@";
