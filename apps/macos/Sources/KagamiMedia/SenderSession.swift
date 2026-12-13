@@ -42,6 +42,9 @@ public final class SenderSession {
 		case audioDeviceMissing(String)
 		case microphoneDenied
 		case audioInputFailed(String)
+		/// No se pudo silenciar el audio local: se comparte sin silenciar.
+		case audioMuteFailed(String)
+		case audioMuteDenied
 	}
 
 	public var settings: QualitySettings {
@@ -59,6 +62,7 @@ public final class SenderSession {
 	private var capture: ScreenCapture?
 	private let sink = MediaSink()
 	private var audioInput: AudioInputCapture?
+	private var audioTap: SystemAudioTap?
 	private var audioWatcher: AudioDeviceWatcher?
 	private var rebuildTask: Task<Void, Never>?
 	private var peer: MirrorPeer?
@@ -73,6 +77,9 @@ public final class SenderSession {
 	private var screenObserver: NSObjectProtocol?
 
 	public var isExtraScreenOn: Bool { virtualDisplay != nil }
+
+	/// El tap silenciador esta activo: el audio del sistema solo suena en la tele.
+	public var isLocalAudioMuted: Bool { audioTap?.running ?? false }
 
 	#if DEBUG
 		/// Solo para tests de UI: fija fase y estadisticas sin abrir una sesion real.
@@ -188,6 +195,7 @@ public final class SenderSession {
 		dispatch(.pauseRequested)
 		engine?.setAudio(enabled: false)
 		audioInput?.stop()
+		audioTap?.stop()
 		Task { await capture?.stop() }
 	}
 
@@ -300,7 +308,8 @@ public final class SenderSession {
 			} else {
 				let capture = ScreenCapture(
 					sink: sink, canvasWidth: canvas.width, canvasHeight: canvas.height, mode: settings.mode,
-					aspect: settings.aspect
+					aspect: settings.aspect,
+					showsCursor: settings.showsCursor
 				) { [weak self] error in
 					Task { @MainActor in await self?.captureStopped(error) }
 				}
@@ -496,6 +505,8 @@ public final class SenderSession {
 		rebuildPending = false
 		audioInput?.stop()
 		audioInput = nil
+		audioTap?.stop()
+		audioTap = nil
 		let capture = self.capture
 		self.capture = nil
 		await capture?.stop()
@@ -606,7 +617,10 @@ public final class SenderSession {
 		if settings.aspect != old.aspect {
 			Task { await capture?.setAspect(settings.aspect) }
 		}
-		if settings.audioSource != old.audioSource, engine != nil, !isPausedPhase {
+		if settings.showsCursor != old.showsCursor {
+			Task { await capture?.setShowsCursor(settings.showsCursor) }
+		}
+		if settings.audioSource != old.audioSource || settings.muteLocalAudio != old.muteLocalAudio, engine != nil, !isPausedPhase {
 			notice = nil
 			Task { await applyAudioSource() }
 		}
@@ -672,13 +686,15 @@ public final class SenderSession {
 		switch source {
 		case .system:
 			audioInput?.stop()
-			sink.systemAudioEnabled = true
 			engine.setAudio(enabled: true)
+			applySystemAudio()
 		case .none:
 			audioInput?.stop()
+			audioTap?.stop()
 			sink.systemAudioEnabled = false
 			engine.setAudio(enabled: false)
 		case .device(let uid, let name):
+			audioTap?.stop()
 			sink.systemAudioEnabled = false
 			engine.setAudio(enabled: true)
 			let input = audioInput ?? AudioInputCapture(sink: sink)
@@ -692,6 +708,37 @@ public final class SenderSession {
 				notice = .microphoneDenied
 			} catch {
 				notice = .audioInputFailed(error.localizedDescription)
+			}
+		}
+	}
+
+	/// Audio del sistema por ScreenCaptureKit o, con "silenciar en este Mac", por
+	/// el tap de Core Audio (que ademas silencia la salida local). Nunca las dos
+	/// a la vez: la que se apaga se detiene ANTES de encender la otra, o la tele
+	/// oiria el audio duplicado.
+	private func applySystemAudio() {
+		guard settings.muteLocalAudio, SystemAudioTap.isSupported else {
+			audioTap?.stop()
+			sink.systemAudioEnabled = true
+			return
+		}
+		sink.systemAudioEnabled = false
+		let tap = audioTap ?? SystemAudioTap(sink: sink)
+		audioTap = tap
+		// Reconstruir la conexion vuelve a pasar por aqui: no se reinicia un tap
+		// que ya corre, porque cada reinicio deja sonar el Mac un instante.
+		if tap.running { return }
+		do {
+			try tap.start()
+			if case .audioMuteFailed = notice { notice = nil }
+			if case .audioMuteDenied = notice { notice = nil }
+		} catch {
+			tap.stop()
+			sink.systemAudioEnabled = true
+			if case SystemAudioTapError.permissionDenied = error {
+				notice = .audioMuteDenied
+			} else {
+				notice = .audioMuteFailed(error.localizedDescription)
 			}
 		}
 	}

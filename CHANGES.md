@@ -1,5 +1,11 @@
 # Cambios
 
+## 2026-12-13
+- **macos**: version 0.2.3
+- **macos**: ajuste «Mostrar el cursor» (por defecto activado) en Ajustes y en Compartir; sustituye al cursor ligado al modo (que en Película lo ocultaba) y se aplica en vivo con `SCStream.updateConfiguration`, sin reconectar
+- **macos**: «Silenciar el audio en este Mac» (con audio del sistema, macOS 14.2+): un process tap de Core Audio con `mutedWhenTapped` captura el audio del sistema y lo silencia en las salidas locales, así solo suena en la tele; sustituye al audio de ScreenCaptureKit mientras está activo (nunca las dos fuentes a la vez), se cambia en vivo y se destruye al pausar, parar, desconectar o salir; si falla o falta el permiso, aviso y vuelta al audio normal. Nuevo `NSAudioCaptureUsageDescription`
+- **macos**: `kagami-selftest --tap-test` y `--cursor-test` verifican el tap (nivel entregado, sin tap ni aggregate device tras parar) y el cursor en vivo con ScreenCaptureKit real; `--room` admite `--mute-local` y `--mute-toggle-at`
+
 ## 2026-11-30
 - **macos**: version 0.2.2
 - **macos**: modos de aspecto (Auto, Expanded, 16:9, 4:3, 21:9) en el menu, en vivo y con cualquier codec: el reencuadre se aplica en el origen (`sourceRect`/`destinationRect` de SCK dentro del lienzo fijo, `AspectGeometry`) en vez de por CSS en la tele, que no funciona en la LG con H.264 por hardware; no se manda `set-aspect-mode` para no aplicarlo dos veces

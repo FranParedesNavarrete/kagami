@@ -1,8 +1,10 @@
 import KagamiCore
+import KagamiMedia
 import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
+	@Bindable var session: SenderSession
 	@AppStorage(AppSettings.serverURLKey) private var serverURL = ""
 	@State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 	@State private var loginError: String?
@@ -39,6 +41,21 @@ struct SettingsView: View {
 						.foregroundStyle(Brand.coral)
 				}
 				Text("The same address you open on the TV. Without a scheme, https is assumed.")
+					.font(.system(size: 12, design: .rounded))
+					.foregroundStyle(Brand.faint)
+					.fixedSize(horizontal: false, vertical: true)
+			}
+
+			VStack(alignment: .leading, spacing: 8) {
+				SettingsToggleRow(title: "Show cursor", isOn: $session.settings.showsCursor)
+				SettingsToggleRow(
+					title: "Mute audio on this Mac", isOn: $session.settings.muteLocalAudio,
+					enabled: SystemAudioTap.isSupported)
+				Text(
+					SystemAudioTap.isSupported
+						? LocalizedStringKey("Only with System audio: the sound plays on the TV and is muted on this Mac.")
+						: LocalizedStringKey("Requires macOS 14.2 or later.")
+				)
 					.font(.system(size: 12, design: .rounded))
 					.foregroundStyle(Brand.faint)
 					.fixedSize(horizontal: false, vertical: true)
@@ -82,5 +99,29 @@ struct SettingsView: View {
 			loginError = error.localizedDescription
 			launchAtLogin = SMAppService.mainApp.status == .enabled
 		}
+	}
+}
+
+private struct SettingsToggleRow: View {
+	let title: LocalizedStringKey
+	@Binding var isOn: Bool
+	var enabled = true
+
+	var body: some View {
+		HStack {
+			Text(title)
+				.font(.system(size: 13, design: .rounded))
+				.foregroundStyle(Brand.silver)
+			Spacer()
+			Toggle("", isOn: $isOn)
+				.labelsHidden()
+				.toggleStyle(.switch)
+				.tint(Brand.mint)
+				.disabled(!enabled)
+		}
+		.padding(.horizontal, 14)
+		.padding(.vertical, 11)
+		.background(Brand.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+		.overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Brand.line, lineWidth: 1))
 	}
 }
